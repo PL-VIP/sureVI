@@ -560,7 +560,15 @@ pub(crate) struct State {
     recording: u64,
     /// See [`State::rebinds`].
     rebinds: [u64; 2],
+    /// sureVI: what the title call being recorded wrote, for leaving out
+    /// barrier groups that order nothing (`crate::list`, `VICTORY_LEAN_BARRIERS`):
+    /// 0 something a shader, copy or fill may have written, 1 only draws whose
+    /// shaders store nothing, [`UNCLASSIFIED`] not said (taken as 0).
+    pub(crate) wrote: u8,
 }
+
+/// sureVI: [`State::wrote`] before a call has said what it wrote.
+pub(crate) const UNCLASSIFIED: u8 = u8::MAX;
 
 impl Drop for State {
     fn drop(&mut self) {
@@ -3699,6 +3707,7 @@ impl State {
 
     /// Runs a dispatch on the host.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
+        self.wrote = 0;
         // It may write the arguments a window holds clamped.
         self.window = None;
         #[cfg(feature = "diagnostics")]
@@ -5055,6 +5064,7 @@ impl State {
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
     fn buffers_written(&mut self) {
+        self.wrote = 0;
         match &mut self.batch {
             Some(batch) if batches() == 2 => batch.wrote = true,
             batch => *batch = None,
@@ -5066,11 +5076,15 @@ impl State {
     fn drew(&mut self, p: Option<&HostPipeline>) {
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             self.batch = None;
+            self.wrote = 0;
+        } else {
+            self.wrote = self.wrote.min(1);
         }
     }
 
     /// A buffer was copied to: what was clamped of it ahead is clamped anew.
     pub(crate) fn copied(&mut self) {
+        self.wrote = 0;
         self.window = None;
         self.batch = None;
     }

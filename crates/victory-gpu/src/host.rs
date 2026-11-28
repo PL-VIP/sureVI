@@ -9850,6 +9850,17 @@ impl Meter {
             }
         }
         {
+            let [all, plain, idle, left] = crate::list::barrier_group_stats().map(|n| n as f64 / frames);
+            if all > 0.0 {
+                tracing::info!(
+                    "the title's barrier groups per frame, each a wait for every earlier shader write: {all:.0}; since the \
+                     group before, {idle:.0} had nothing recorded and {plain:.0} only draws whose shaders store nothing; \
+                     {left:.0} left out (VICTORY_LEAN_BARRIERS={})",
+                    crate::list::lean_barriers()
+                );
+            }
+        }
+        {
             let [own, asking, still, all] =
                 [0, 1, 2, 3].map(|i| crate::texture::REFRESH_WAITS[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
             if all >= 1.0 {

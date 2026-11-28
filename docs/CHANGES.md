@@ -3,6 +3,21 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-28: barrier groups counted, and left out where they order nothing (switch, off by default)
+
+`crates/victory-gpu/src/list.rs` (`barrier_groups`, `lean_barriers`, `List::quiet`), `crates/victory-gpu/src/draw.rs`
+(`State::wrote`), the frame line in `crates/victory-gpu/src/host.rs`.
+
+Nsight GPU Trace on the laptop: the card reaches 16 % of its SM throughput and its front end waits for the card to go
+idle 36 % of the frame (689 times); the title's barrier groups are each recorded as an unordered access barrier on
+every resource (~737 a frame). Each title list now remembers what was recorded since its last barrier group: a write
+(dispatch, copy, fill, a draw whose shaders store, anything not classified), only draws whose shaders store nothing,
+or nothing. The frame line counts the groups of each kind. `VICTORY_LEAN_BARRIERS=1` leaves out a group with nothing
+recorded since the one before; `=2` also one with only non-storing draws since. The first group of a list is always
+recorded. Off by default.
+
+Status: built, `list::` unit tests pass (7). A/B run with `=1` started, result not recorded yet.
+
 ## 2026-11-28: render-target reserve follows the card's budget
 
 `crates/victory-gpu/src/resource.rs`, `default_targets_reserve`.

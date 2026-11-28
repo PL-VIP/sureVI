@@ -61,6 +61,45 @@ partial 3D view. Either result is useful, because it shows which wall comes firs
   64 MiB regions, and about 2.4 GB is two fixed regions. The game's own title memory is about 5.4 GB of mapped
   sections.
 
+### The way to 30 fps on the reference laptop (2026-11-28)
+
+Where a frame goes now: 16.4 fps standing (61 ms), 8-13 fps walking, the card 94-97 % busy. In the timing run
+(diagnostics build, `docs/measurements.md`) the title's own commands took about 51 of about 92 ms on the card; the
+rest was our own work: about 150 hash and 350 compare passes over card copies and about 4,900 fills a frame. Scaled
+to the plain build that is roughly 34 ms of title work and 27 ms of ours (an estimate). 30 fps is 33 ms, so both
+have to shrink: ours almost to nothing, the title's by a few ms.
+
+1. **Switch experiments, no code (A/B on a fixed scene).** DLSS Ultra Performance and the title's lower
+   `fsrQuality` tell how much of the title's time follows pixels (here, unlike on the 5070 Ti, the card is the
+   limit). `VICTORY_CARD_STEPS=1/2`, `VICTORY_WIDE_MERGE=1` and `VICTORY_CARD_BUFFERS_MIN_KB=64` have not been
+   measured on this laptop.
+2. **Our card work from ~27 ms to a few.** One dispatch over a table of ranges instead of hundreds of small hash
+   and compare passes with barriers between them; compare only what the CPU reads back; join the ~4,900 fills
+   into a few copies from one buffer. Expected: -15 to -20 ms.
+3. **The title's shaders on 32-lane waves.** Find which of the heaviest pipelines are wave64 programs run as two
+   halves and improve their lowering. Expected: -3 to -8 ms.
+4. **Walking as fast as standing.** Every pipeline built ahead of time (`victory preload`), texture refreshes
+   (7.7 ms a frame of CPU) spread over frames. Target: walking within 10-15 % of standing.
+5. **Below Series S settings**, only if 1-4 fall short, and only by the owner's decision.
+
+Frame generation (FSR 3, 2x) comes after a real ~25 fps, not before: it does not lower input latency.
+
+**Update after the first measurements (same day).** Step 1: Ultra Performance (360p scene) is 2 % faster than
+Performance (540p), and shows glitches: the frame does not follow pixels. `nvidia-smi dmon` during play: SM busy
+98 % of the time at full clocks, yet 75 of 130 W, memory controller 9 %, and 3.4 GB/s over PCIe to the card
+(~290 MB a frame, of which our uploads explain ~60 MB). VRAM sits at the DXGI budget (5.1 of 5.1 GB). By bandwidth,
+our hash and compare passes are ~2 ms, not ~27. So step 2 changes: first find what the card reads over PCIe each
+frame (title memory read in place, or resources the driver moved out of VRAM at the budget) and keep it in VRAM;
+the batching of our passes comes after, and only if a measurement shows it matters.
+
+**Second update (Nsight GPU Trace, same day).** The PCIe lead was wrong: no VRAM was demoted, PCIe ran at 10 % of
+its peak, and moving 460-700 MB of windows and more buffer copies to the card changed nothing. What the trace
+shows instead: the card is active the whole frame but reaches 16 % of its SM throughput, and its front end waits
+for the card to go idle 36 % of the frame (689 times), between ~8,200 dispatches and ~4,500 draws. So the lever is
+**serialisation**: find which barriers and transitions make the card drain (ours from the translation, or the
+title's own waits translated wider than the console needed) and make them narrower or fewer, and look at how small
+the dispatches between them are. `VICTORY_CARD_AWAKE=0` is within noise.
+
 ### Phase 1: fit in memory (stability before speed)
 
 The goal is engine commit under 14 GB and VRAM under 5.5 GB, with the first mission visible and playable at any

@@ -139,6 +139,12 @@ struct List {
     /// is not replaced at a submission ([`lazy_back`]).
     #[cfg(windows)]
     back: bool,
+    /// sureVI: what was recorded since the last barrier group this list
+    /// recorded ([`barrier_groups`], `VICTORY_LEAN_BARRIERS`): 0 something that
+    /// may have written (the start of a list too), 1 only draws whose shaders
+    /// store nothing, 2 nothing.
+    #[cfg(windows)]
+    quiet: std::sync::atomic::AtomicU8,
 }
 
 /// One part of a title list cut at its waits: the waits the queue stands
@@ -155,7 +161,15 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 /// is a host GPU.
 #[cfg(windows)]
 fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
-    with_state_on(host_list(this), this, f);
+    with_state_marked(host_list_counted(this), this, true, f);
+}
+
+/// As [`with_state`], for a call that records nothing a later barrier
+/// would order (state settings, render targets, the barriers themselves):
+/// it does not count as a write for [`barrier_groups`].
+#[cfg(windows)]
+fn with_state_quiet(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
+    with_state_marked(host_list_counted(this), this, false, f);
 }
 
 /// As [`with_state`], for a call that only changes what the next draw or
@@ -165,7 +179,7 @@ fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::dra
 /// ([`crate::indirect::merge`]).
 #[cfg(windows)]
 fn with_binding(this: This, f: impl FnOnce(&mut crate::draw::State)) {
-    with_state_on(host_list_held(this), this, |_, s| f(s));
+    with_state_marked(host_list_held(this), this, false, |_, s| f(s));
 }
 
 /// As [`with_state`], with `list`, the host list of `this` as it was taken.
@@ -175,14 +189,80 @@ fn with_state_on(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
 ) {
+    with_state_marked(list, this, true, f);
+}
+
+/// As [`with_state_on`]; `mark`: what the call recorded counts for
+/// [`barrier_groups`] as the draw state says ([`crate::draw::State::wrote`];
+/// a call that says nothing counts as a write).
+#[cfg(windows)]
+fn with_state_marked(
+    list: Option<&crate::host::HostList>,
+    this: This,
+    mark: bool,
+    f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
+) {
     let Some(list) = list else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
-    f(list, &mut state.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    if mark {
+        state.wrote = crate::draw::UNCLASSIFIED;
+    }
+    f(list, &mut state);
+    if mark {
+        let wrote = if state.wrote == crate::draw::UNCLASSIFIED { 0 } else { state.wrote };
+        drop(state);
+        mark_written(this, wrote);
+    }
     #[cfg(feature = "diagnostics")]
     crate::copystat::recorded(started);
+}
+
+/// sureVI: the list recorded something since its last barrier group: `level`
+/// as in [`List::quiet`] (the lower of it and what was there stays).
+#[cfg(windows)]
+fn mark_written(this: This, level: u8) {
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: the title passes one of our lists.
+    unsafe { &(*this.cast::<List>()).quiet }.fetch_min(level, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// sureVI: barrier groups recorded since the last frame line: all, those
+/// with only draws whose shaders store nothing since the one before, those
+/// with nothing recorded since, and those left out (`VICTORY_LEAN_BARRIERS`).
+#[cfg(windows)]
+static BARRIER_GROUPS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// sureVI: [`BARRIER_GROUPS`], taken.
+#[cfg(windows)]
+pub(crate) fn barrier_group_stats() -> [u64; 4] {
+    BARRIER_GROUPS.each_ref().map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// sureVI: which of the title's barrier groups are left out
+/// (`VICTORY_LEAN_BARRIERS`; 0, the default, none). A barrier group is
+/// recorded as one wait for every earlier shader write (an unordered access
+/// barrier on every resource), and the RTX 3060 Laptop's front end stood
+/// waiting for the card to go idle 36 % of a frame (Nsight GPU Trace,
+/// 2026-11-28, 689 waits in a frame). Such a wait orders only writes of
+/// unordered access: render targets and depth go to the states their next
+/// use needs through transitions of their own (`HostList::transition`).
+/// `1` leaves out a group when nothing was recorded into the list since the
+/// group before (it orders nothing). `2` also when only draws whose shaders
+/// store nothing were. The first group of a list is always recorded.
+#[cfg(windows)]
+pub(crate) fn lean_barriers() -> u8 {
+    static LEAN: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEAN.get_or_init(|| match std::env::var("VICTORY_LEAN_BARRIERS").as_deref().map(str::trim) {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
 }
 
 /// Work of ours at a place in a title list (DLSS in place of the title's
@@ -243,6 +323,17 @@ pub(crate) fn tables_done(lists: &[This]) {
 /// indirect execution held back first ([`crate::host::HostList::title_call`]).
 #[cfg(windows)]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
+    let list = host_list_counted(this)?;
+    // Whatever the call records counts as a write for `barrier_groups`.
+    #[cfg(windows)]
+    mark_written(this, 0);
+    Some(list)
+}
+
+/// As [`host_list`], counted as a title call but not as a write: for the
+/// callers that say what they wrote ([`with_state_marked`], the barriers).
+#[cfg(windows)]
+fn host_list_counted<'a>(this: This) -> Option<&'a crate::host::HostList> {
     let list = host_list_held(this)?;
     list.title_call();
     Some(list)
@@ -823,6 +914,8 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         thin: Default::default(),
         #[cfg(windows)]
         back: false,
+        #[cfg(windows)]
+        quiet: std::sync::atomic::AtomicU8::new(0),
     });
     #[cfg(not(windows))]
     let _ = pipeline;
@@ -857,6 +950,9 @@ extern "system" fn close(this: This) -> HRESULT {
     if let Some(host) = host_list(this) {
         host.close();
     }
+    // The next recording's first barrier group is always recorded.
+    #[cfg(windows)]
+    mark_written(this, 0);
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
@@ -980,7 +1076,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         && !barriers.is_null()
     {
         if count > 0 {
-            with_state(this, |_, state| state.synced());
+            with_state_quiet(this, |_, state| state.synced());
         }
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
@@ -1844,7 +1940,7 @@ extern "system" fn ignored_state(_: This) {}
 /// set on the host list at once. Without a host GPU these do nothing.
 #[cfg(windows)]
 mod state {
-    use super::{This, with_binding, with_state};
+    use super::{This, with_binding, with_state, with_state_quiet};
     use crate::draw::{IndexView, VertexView};
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
@@ -1859,7 +1955,7 @@ mod state {
     }
 
     pub(super) extern "system" fn topology(this: This, topology: u32) {
-        with_state(this, |list, s| s.set_topology(list, topology));
+        with_state_quiet(this, |list, s| s.set_topology(list, topology));
     }
     pub(super) extern "system" fn viewports(
         this: This,
@@ -1868,22 +1964,22 @@ mod state {
     ) {
         // (Through the draw state, which keeps them for the host list
         // that continues this one after a cut: `State::replay`.)
-        with_state(this, |list, s| s.set_viewports(list, items(viewports, count)));
+        with_state_quiet(this, |list, s| s.set_viewports(list, items(viewports, count)));
     }
     pub(super) extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
-        with_state(this, |list, s| s.set_scissors(list, items(rects, count)));
+        with_state_quiet(this, |list, s| s.set_scissors(list, items(rects, count)));
     }
     pub(super) extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
-        with_state(this, |list, s| {
+        with_state_quiet(this, |list, s| {
             // SAFETY: the title passes four floats or null.
             s.set_blend_factor(list, unsafe { factor.as_ref() })
         });
     }
     pub(super) extern "system" fn stencil_ref(this: This, reference: u32) {
-        with_state(this, |list, s| s.set_stencil_ref(list, reference));
+        with_state_quiet(this, |list, s| s.set_stencil_ref(list, reference));
     }
     pub(super) extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
-        with_state(this, |list, s| s.set_depth_bounds(list, min, max));
+        with_state_quiet(this, |list, s| s.set_depth_bounds(list, min, max));
     }
     pub(super) extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
         with_binding(this, |s| s.set_heaps(items(heaps, count)));
@@ -1966,7 +2062,7 @@ mod state {
         };
         // SAFETY: the title passes a handle or null.
         let depth = unsafe { depth.as_ref() }.copied().unwrap_or(0);
-        with_state(this, |list, s| s.set_targets(list, &handles, depth));
+        with_state_quiet(this, |list, s| s.set_targets(list, &handles, depth));
     }
     pub(super) extern "system" fn draw(
         this: This,
@@ -2352,14 +2448,28 @@ extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
     }
     #[cfg(windows)]
     if count > 0
-        && let Some(list) = host_list(this)
+        && let Some(list) = host_list_counted(this)
     {
+        use std::sync::atomic::Ordering::Relaxed;
         use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
-        with_state(this, |_, state| state.synced());
+        with_state_quiet(this, |_, state| state.synced());
+        // sureVI: what was recorded since the group before (`lean_barriers`).
+        // SAFETY: the title passes one of our lists.
+        let quiet = unsafe { &(*this.cast::<List>()).quiet };
+        let since = quiet.load(Relaxed);
+        BARRIER_GROUPS[0].fetch_add(1, Relaxed);
+        if since >= 1 {
+            BARRIER_GROUPS[since as usize].fetch_add(1, Relaxed);
+        }
+        if since >= 1 && since + lean_barriers() >= 3 {
+            BARRIER_GROUPS[3].fetch_add(1, Relaxed);
+            return;
+        }
         // SAFETY: the same layout; no resource named.
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.ResourceBarrier(&[barrier]) };
+        quiet.store(2, Relaxed);
     }
     #[cfg(not(windows))]
     let _ = (this, count);
