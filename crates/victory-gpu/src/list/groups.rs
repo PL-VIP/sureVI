@@ -121,17 +121,118 @@ fn one(kind: u32, a: Access) -> Kind {
     }
 }
 
-/// What the `count` groups at `groups` order.
+/// The stages and accesses of all of a call's barriers, joined: what a
+/// narrow barrier ([`narrow`]) is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub(crate) sync_before: u32,
+    pub(crate) sync_after: u32,
+    pub(crate) access_before: u32,
+    pub(crate) access_after: u32,
+}
+
+impl Scope {
+    /// The two words the thin stream keeps.
+    pub(crate) fn words(self) -> [u64; 2] {
+        [
+            u64::from(self.sync_before) | u64::from(self.sync_after) << 32,
+            u64::from(self.access_before) | u64::from(self.access_after) << 32,
+        ]
+    }
+
+    /// From [`Scope::words`]; none kept reads as an empty scope, which
+    /// [`narrow`] turns down.
+    pub(crate) fn of_words(syncs: Option<&u64>, accesses: Option<&u64>) -> Self {
+        let (s, a) = (syncs.copied().unwrap_or(0), accesses.copied().unwrap_or(0));
+        Scope {
+            sync_before: s as u32,
+            sync_after: (s >> 32) as u32,
+            access_before: a as u32,
+            access_after: (a >> 32) as u32,
+        }
+    }
+}
+
+/// `D3D12_BARRIER_SYNC_*` stages at which shaders run (DRAW, VERTEX_SHADING,
+/// PIXEL_SHADING, COMPUTE_SHADING, ALL_SHADING, NON_PIXEL_SHADING), and ALL.
+const SYNC_SHADING: u32 = 0x2 | 0x8 | 0x10 | 0x80 | 0x1000 | 0x2000;
+const SYNC_ALL: u32 = 0x1;
+/// After shader writes, also what reads buffers outside shaders:
+/// INDEX_INPUT and EXECUTE_INDIRECT.
+const SYNC_READS_AFTER: u32 = 0x4 | 0x800;
+/// Accesses a narrow barrier may name after: vertex, constant and index
+/// buffers, unordered access, shader resources, indirect arguments.
+const ACCESS_AFTER_NARROW: u32 = 0x1 | 0x2 | 0x4 | ACCESS_UNORDERED | 0x80 | 0x200;
+/// Reads that may stand before beside the shader writes: as
+/// [`ACCESS_AFTER_NARROW`] without unordered access, and depth read.
+const ACCESS_READS: u32 = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800;
+
+/// A global barrier narrower than "every stage before every stage".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Narrow {
+    pub(crate) sync_before: u32,
+    pub(crate) sync_after: u32,
+    /// Always unordered access: the writes it makes visible.
+    pub(crate) access_before: u32,
+    pub(crate) access_after: u32,
+}
+
+/// The barrier to record for a call of [`Kind::Orders`] with `scope`, if a
+/// narrow one says all it orders: only shader writes before (unordered
+/// access, beside reads), only shader stages and buffer reads around them,
+/// no copies, render targets, depth writes or stages this does not know.
+/// `None`: the old barrier (every write before everything) is recorded.
+pub(crate) fn narrow(kind: Kind, scope: Scope) -> Option<Narrow> {
+    let Scope {
+        sync_before,
+        sync_after,
+        access_before,
+        access_after,
+    } = scope;
+    let shading_before = SYNC_SHADING | SYNC_ALL;
+    let shading_after = SYNC_SHADING | SYNC_ALL | SYNC_READS_AFTER;
+    let fits = kind == Kind::Orders
+        && sync_before != 0
+        && sync_after != 0
+        && sync_before & !shading_before == 0
+        && sync_after & !shading_after == 0
+        // No narrowing to be had from "all before all".
+        && !(sync_before & SYNC_ALL != 0 && sync_after & SYNC_ALL != 0)
+        && access_before & ACCESS_UNORDERED != 0
+        && access_before & !(ACCESS_UNORDERED | ACCESS_READS) == 0
+        && access_after != 0
+        && access_after & !ACCESS_AFTER_NARROW == 0;
+    fits.then_some(Narrow {
+        sync_before,
+        sync_after,
+        access_before: ACCESS_UNORDERED,
+        access_after,
+    })
+}
+
+/// What the `count` groups at `groups` order ([`read`] without the scope).
+///
+/// # Safety
+/// As [`read`].
+#[cfg(test)]
+unsafe fn summary(count: u32, groups: *const u8) -> Kind {
+    // SAFETY: the caller's.
+    unsafe { read(count, groups) }.0
+}
+
+/// What the `count` groups at `groups` order, and the stages and accesses
+/// of all their barriers joined.
 ///
 /// # Safety
 /// `groups` is null or the title's array of `count` groups, each naming
 /// `NumBarriers` barriers of its type, readable for the call.
-pub(crate) unsafe fn summary(count: u32, groups: *const u8) -> Kind {
+pub(crate) unsafe fn read(count: u32, groups: *const u8) -> (Kind, Scope) {
+    let mut scope = Scope::default();
     if count == 0 {
-        return Kind::Reads;
+        return (Kind::Reads, scope);
     }
     if groups.is_null() || count > MOST_GROUPS {
-        return Kind::Unread;
+        return (Kind::Unread, scope);
     }
     let mut worst = Kind::Reads;
     for g in 0..count as usize {
@@ -148,14 +249,18 @@ pub(crate) unsafe fn summary(count: u32, groups: *const u8) -> Kind {
             TYPE_GLOBAL => GLOBAL_SIZE,
             TYPE_TEXTURE => TEXTURE_SIZE,
             TYPE_BUFFER => BUFFER_SIZE,
-            _ => return Kind::Unread,
+            _ => return (Kind::Unread, scope),
         };
         if n > MOST_BARRIERS || (n > 0 && at.is_null()) {
-            return Kind::Unread;
+            return (Kind::Unread, scope);
         }
         for b in 0..n as usize {
             // SAFETY: the caller's: `n` barriers of the group's type.
             let words: [u32; 4] = unsafe { at.add(b * size).cast::<[u32; 4]>().read_unaligned() };
+            scope.sync_before |= words[0];
+            scope.sync_after |= words[1];
+            scope.access_before |= words[2];
+            scope.access_after |= words[3];
             let this = one(
                 kind,
                 Access {
@@ -167,11 +272,18 @@ pub(crate) unsafe fn summary(count: u32, groups: *const u8) -> Kind {
             );
             worst = worst.max(this);
             if worst == Kind::Unread {
-                return worst;
+                return (worst, scope);
             }
         }
     }
-    worst
+    // NO_ACCESS beside other accesses says nothing more.
+    if scope.access_before != ACCESS_NONE {
+        scope.access_before &= !ACCESS_NONE;
+    }
+    if scope.access_after != ACCESS_NONE {
+        scope.access_after &= !ACCESS_NONE;
+    }
+    (worst, scope)
 }
 
 /// Whether a group of `kind` may be left out under `VICTORY_GROUP_ACCESS`
@@ -287,6 +399,96 @@ mod tests {
         assert_eq!(unsafe { summary(2, groups.as_ptr()) }, Kind::Orders);
         // SAFETY: no groups.
         assert_eq!(unsafe { summary(0, std::ptr::null()) }, Kind::Reads);
+    }
+
+    fn barrier_with(size: usize, syncs: (u32, u32), before: u32, after: u32) -> Vec<u8> {
+        let mut b = barrier(size, before, after);
+        b[0..4].copy_from_slice(&syncs.0.to_le_bytes());
+        b[4..8].copy_from_slice(&syncs.1.to_le_bytes());
+        b
+    }
+
+    fn read_one(kind: u32, b: &[u8]) -> (Kind, Scope) {
+        let g = group(kind, 1, b.as_ptr());
+        // SAFETY: one group naming one barrier, both alive.
+        unsafe { read(1, g.as_ptr()) }
+    }
+
+    const SYNC_PIXEL: u32 = 0x10;
+    const SYNC_INDIRECT: u32 = 0x800;
+    const SYNC_COPY: u32 = 0x200;
+    const INDIRECT_ARGUMENT: u32 = 0x200;
+
+    #[test]
+    fn the_scope_joins_all_barriers() {
+        let mut two = barrier_with(BUFFER_SIZE, (SYNC_COMPUTE, SYNC_PIXEL), ACCESS_UNORDERED, SRV);
+        two.extend(barrier_with(BUFFER_SIZE, (SYNC_COMPUTE, SYNC_INDIRECT), ACCESS_UNORDERED, INDIRECT_ARGUMENT));
+        let g = group(TYPE_BUFFER, 2, two.as_ptr());
+        // SAFETY: one group of two barriers, alive.
+        let (kind, scope) = unsafe { read(1, g.as_ptr()) };
+        assert_eq!(kind, Kind::Orders);
+        assert_eq!(
+            scope,
+            Scope {
+                sync_before: SYNC_COMPUTE,
+                sync_after: SYNC_PIXEL | SYNC_INDIRECT,
+                access_before: ACCESS_UNORDERED,
+                access_after: SRV | INDIRECT_ARGUMENT,
+            }
+        );
+        let [s, a] = scope.words();
+        assert_eq!(Scope::of_words(Some(&s), Some(&a)), scope);
+        assert_eq!(Scope::of_words(None, None), Scope::default());
+    }
+
+    #[test]
+    fn shader_writes_between_stages_narrow() {
+        let b = barrier_with(BUFFER_SIZE, (SYNC_COMPUTE, SYNC_PIXEL), ACCESS_UNORDERED, SRV);
+        let (kind, scope) = read_one(TYPE_BUFFER, &b);
+        assert_eq!(
+            narrow(kind, scope),
+            Some(Narrow {
+                sync_before: SYNC_COMPUTE,
+                sync_after: SYNC_PIXEL,
+                access_before: ACCESS_UNORDERED,
+                access_after: SRV,
+            })
+        );
+        // Compute to indirect arguments, as the culling passes do.
+        let b = barrier_with(GLOBAL_SIZE, (SYNC_COMPUTE, SYNC_INDIRECT), ACCESS_UNORDERED, INDIRECT_ARGUMENT);
+        let (kind, scope) = read_one(TYPE_GLOBAL, &b);
+        assert!(narrow(kind, scope).is_some());
+    }
+
+    #[test]
+    fn what_a_narrow_barrier_cannot_say_keeps_the_old_one() {
+        // All before all: nothing to narrow.
+        let b = barrier_with(BUFFER_SIZE, (SYNC_ALL, SYNC_ALL), ACCESS_UNORDERED, SRV);
+        let (kind, scope) = read_one(TYPE_BUFFER, &b);
+        assert_eq!(narrow(kind, scope), None);
+        // A copy before.
+        let b = barrier_with(BUFFER_SIZE, (SYNC_COPY, SYNC_COMPUTE), COPY_DEST, SRV);
+        let (kind, scope) = read_one(TYPE_BUFFER, &b);
+        assert_eq!(narrow(kind, scope), None);
+        // A copy stage after.
+        let b = barrier_with(BUFFER_SIZE, (SYNC_COMPUTE, SYNC_COPY), ACCESS_UNORDERED, COPY_SOURCE);
+        let (kind, scope) = read_one(TYPE_BUFFER, &b);
+        assert_eq!(narrow(kind, scope), None);
+        // A render target written before, beside the shader writes.
+        let mut two = barrier_with(TEXTURE_SIZE, (SYNC_PIXEL | 0x40, SYNC_COMPUTE), ACCESS_RENDER_TARGET, SRV);
+        let buffer = barrier_with(BUFFER_SIZE, (SYNC_COMPUTE, SYNC_COMPUTE), ACCESS_UNORDERED, SRV);
+        let mut groups = group(TYPE_TEXTURE, 1, two.as_ptr()).to_vec();
+        groups.extend(group(TYPE_BUFFER, 1, buffer.as_ptr()));
+        // SAFETY: two groups, alive.
+        let (kind, scope) = unsafe { read(2, groups.as_ptr()) };
+        assert_eq!(narrow(kind, scope), None);
+        two.clear();
+        // Only reads: not a barrier of shader writes at all.
+        assert_eq!(narrow(Kind::Reads, Scope { sync_before: SYNC_COMPUTE, sync_after: SYNC_PIXEL, access_before: SRV, access_after: SRV }), None);
+        // Not read.
+        assert_eq!(narrow(Kind::Unread, Scope::default()), None);
+        // Nothing kept in the stream.
+        assert_eq!(narrow(Kind::Orders, Scope::default()), None);
     }
 
     #[test]

@@ -3,6 +3,26 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-28: narrow barriers for barrier groups of shader writes (switch, off by default)
+
+`crates/victory-gpu/src/list/groups.rs` (`Scope`, `narrow`), `crates/victory-gpu/src/list.rs` (`group_sync`,
+`record_narrow`, `List::other`), `crates/victory-gpu/src/list/thin.rs` (two more words a call), `Host::enhanced_barriers`
+in `crates/victory-gpu/src/host/place.rs` (moved out of `wait_for_all`), the frame line in `host.rs`.
+
+The legacy unordered access barrier on every resource is "every stage before every stage". A barrier group of the
+title's names the stages it waits for and the stages that wait (`SyncBefore`, `SyncAfter`): compute shading before
+pixel shading, compute before indirect arguments, and so on. With `VICTORY_GROUP_SYNC=1` a group whose barriers write
+only through unordered access before them, read only buffers and shader resources after them, and name only shader
+stages (and index input or indirect arguments after) is recorded as one enhanced global barrier with those stages
+and `UNORDERED_ACCESS` before, so the driver need not drain work outside the named stages. Everything else keeps the
+old barrier: copies, render targets or depth writes, unknown stages or bits, "all before all", groups not read, a
+list that recorded anything other than the title's draws and dispatches since its last barrier (copies, clears,
+fills, writes, work of ours: `List::other`, set in `host_list`, at close and reset), and devices without enhanced
+barriers. The frame line counts narrow and old ones.
+
+Status: unit tests for the scope and the narrowing in `list::groups`; built in `target-dev`. Not run in the game: to
+be measured (frame time, and the frame line's split) and looked at on screen, alone and with `VICTORY_GROUP_ACCESS`.
+
 ## 2026-11-28: barrier groups read for what they order (switch, off by default)
 
 `crates/victory-gpu/src/list/groups.rs` (new), `crates/victory-gpu/src/list.rs` (`barrier_groups`, `recorded_groups`,

@@ -9865,6 +9865,15 @@ impl Meter {
                      {out:.1} left out for that (VICTORY_GROUP_ACCESS={})",
                     crate::list::group_access()
                 );
+                if crate::list::group_sync() {
+                    let [narrowed, old] = crate::list::group_sync_stats().map(|n| n as f64 / frames);
+                    tracing::info!(
+                        "the title's barrier groups as narrow barriers, per frame (VICTORY_GROUP_SYNC=1, enhanced barriers {}): \
+                         {narrowed:.1} recorded narrow, {old:.1} as before (copies, targets or stages a narrow one cannot \
+                         say, or work of ours since the last barrier)",
+                        if host().is_some_and(|h| h.enhanced_barriers()) { "taken" } else { "NOT taken by this device" }
+                    );
+                }
             }
         }
         {

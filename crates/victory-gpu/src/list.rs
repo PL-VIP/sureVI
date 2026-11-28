@@ -146,6 +146,13 @@ struct List {
     /// store nothing, 2 nothing.
     #[cfg(windows)]
     quiet: std::sync::atomic::AtomicU8,
+    /// sureVI: something other than the title's draws and dispatches was
+    /// recorded since the list's last barrier (a copy, a clear, a fill, a
+    /// write, work of ours: what goes through [`host_list`]), or the list is
+    /// new. A narrow barrier ([`groups::narrow`]) names only shader stages,
+    /// so then the old one is recorded (`VICTORY_GROUP_SYNC`).
+    #[cfg(windows)]
+    other: std::sync::atomic::AtomicBool,
 }
 
 /// One part of a title list cut at its waits: the waits the queue stands
@@ -325,10 +332,23 @@ pub(crate) fn tables_done(lists: &[This]) {
 #[cfg(windows)]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     let list = host_list_counted(this)?;
-    // Whatever the call records counts as a write for `barrier_groups`.
+    // Whatever the call records counts as a write for `barrier_groups`, and
+    // as one a narrow barrier would not order.
     #[cfg(windows)]
-    mark_written(this, 0);
+    {
+        mark_written(this, 0);
+        mark_other(this);
+    }
     Some(list)
+}
+
+/// sureVI: see [`List::other`].
+#[cfg(windows)]
+fn mark_other(this: This) {
+    if !this.is_null() {
+        // SAFETY: the title passes one of our lists.
+        unsafe { &(*this.cast::<List>()).other }.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// As [`host_list`], counted as a title call but not as a write: for the
@@ -917,6 +937,8 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         back: false,
         #[cfg(windows)]
         quiet: std::sync::atomic::AtomicU8::new(0),
+        #[cfg(windows)]
+        other: std::sync::atomic::AtomicBool::new(true),
     });
     #[cfg(not(windows))]
     let _ = pipeline;
@@ -951,9 +973,13 @@ extern "system" fn close(this: This) -> HRESULT {
     if let Some(host) = host_list(this) {
         host.close();
     }
-    // The next recording's first barrier group is always recorded.
+    // The next recording's first barrier group is always recorded, and as
+    // the old barrier.
     #[cfg(windows)]
-    mark_written(this, 0);
+    {
+        mark_written(this, 0);
+        mark_other(this);
+    }
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
@@ -985,6 +1011,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         host.reset();
         state.reset(pipeline);
     });
+    #[cfg(windows)]
+    mark_other(this);
     crate::pipeline::bound(pipeline);
     #[cfg(not(windows))]
     let _ = this;
@@ -2441,8 +2469,68 @@ extern "system" fn wait_value64(this: This, address: u64, comparison: u32, refer
 /// order is read here, while they are the title's to read ([`groups`]).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // SAFETY: the title passes `count` groups (or null).
-    let kind = unsafe { groups::summary(count, groups) };
-    recorded_groups(this, count, kind);
+    let (kind, scope) = unsafe { groups::read(count, groups) };
+    recorded_groups(this, count, kind, scope);
+}
+
+/// sureVI: barrier calls recorded as a narrow barrier, and those that fell
+/// back to the old one, since the last frame line (`VICTORY_GROUP_SYNC`).
+#[cfg(windows)]
+static GROUP_SYNC: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// sureVI: [`GROUP_SYNC`], taken.
+#[cfg(windows)]
+pub(crate) fn group_sync_stats() -> [u64; 2] {
+    GROUP_SYNC.each_ref().map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// sureVI: whether barrier groups that order shader writes are recorded as
+/// narrow barriers (`VICTORY_GROUP_SYNC=1`; off by default): one enhanced
+/// global barrier from the stages the title named before to those it named
+/// after, making unordered access writes visible, instead of an unordered
+/// access barrier on every resource ("every stage before every stage"). The
+/// driver then need not drain work the title did not ask to wait for: on
+/// the RTX 3060 Laptop the card's front end stood waiting for idle 36 % of a
+/// frame at ~800 such barriers (Nsight GPU Trace, 2026-11-28). The old
+/// barrier stays for groups a narrow one cannot say ([`groups::narrow`]:
+/// copies, render targets, depth writes, unknown stages or accesses), when
+/// the list recorded something other than draws and dispatches since its
+/// last barrier ([`List::other`]), and on devices without enhanced barriers.
+#[cfg(windows)]
+pub(crate) fn group_sync() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_SYNC").is_some_and(|v| v == "1"))
+}
+
+/// sureVI: records `narrow` on `list`, if the device takes enhanced
+/// barriers; false if it was not recorded.
+#[cfg(windows)]
+fn record_narrow(list: &crate::host::HostList, narrow: groups::Narrow) -> bool {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::core::Interface;
+    if !crate::host::host().is_some_and(|h| h.enhanced_barriers()) {
+        return false;
+    }
+    let Ok(list7) = list.list.cast::<ID3D12GraphicsCommandList7>() else {
+        return false;
+    };
+    let global = [D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC(narrow.sync_before as _),
+        SyncAfter: D3D12_BARRIER_SYNC(narrow.sync_after as _),
+        AccessBefore: D3D12_BARRIER_ACCESS(narrow.access_before as _),
+        AccessAfter: D3D12_BARRIER_ACCESS(narrow.access_after as _),
+    }];
+    // SAFETY: an open list; the barrier lives for the call.
+    unsafe {
+        list7.Barrier(&[D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 {
+                pGlobalBarriers: global.as_ptr(),
+            },
+        }]);
+    }
+    true
 }
 
 /// sureVI: barrier groups by [`groups::Kind`] since the last frame line
@@ -2476,7 +2564,7 @@ pub(crate) fn group_access() -> u8 {
 
 /// [`barrier_groups`] with what the groups order already read (the thin
 /// stream keeps that and not the groups).
-pub(crate) fn recorded_groups(this: This, count: u32, kind: groups::Kind) {
+pub(crate) fn recorded_groups(this: This, count: u32, kind: groups::Kind, scope: groups::Scope) {
     // Diagnostics: counted, and left out under `VICTORY_BARRIER_TEST=groups`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if count > 0 {
@@ -2512,6 +2600,22 @@ pub(crate) fn recorded_groups(this: This, count: u32, kind: groups::Kind) {
             GROUP_KINDS[4].fetch_add(1, Relaxed);
             return;
         }
+        // SAFETY: the title passes one of our lists.
+        let other = unsafe { &(*this.cast::<List>()).other };
+        // sureVI: a narrow barrier where it says all the group orders
+        // (`group_sync`).
+        if group_sync() {
+            if !other.load(Relaxed)
+                && let Some(narrow) = groups::narrow(kind, scope)
+                && record_narrow(list, narrow)
+            {
+                GROUP_SYNC[0].fetch_add(1, Relaxed);
+                quiet.store(2, Relaxed);
+                return;
+            }
+            GROUP_SYNC[1].fetch_add(1, Relaxed);
+        }
+        other.store(false, Relaxed);
         // SAFETY: the same layout; no resource named.
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
@@ -2519,7 +2623,7 @@ pub(crate) fn recorded_groups(this: This, count: u32, kind: groups::Kind) {
         quiet.store(2, Relaxed);
     }
     #[cfg(not(windows))]
-    let _ = (this, count, kind);
+    let _ = (this, count, kind, scope);
 }
 
 /// The bottom-of-pipe value writes `(address, value, flush, flags)`, 32 and

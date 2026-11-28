@@ -107,6 +107,31 @@ scene so far (the opening cutscene, Lucia at the window, ~12 fps) is light; the 
 2–3 fps for the user. **The next measurements and the next profile belong in mission 1 gameplay**, with a driven
 route there.
 
+**What the gameplay parts of the runs so far say (logs of runs 170053, ab-ref-dmon, ab-cardwin1024, where the user
+walked the prison).** The slow frames (2–9 fps) are not the card's: 100–250 ms of preparing on the submitting
+thread against 0–20 ms on the GPU, and the two do not overlap. Preparing in those frames: refreshes of host copies
+31–43 ms (about 50 flushes of 6,000–8,500 copies, 5,000–7,300 of them found unchanged), copies in the card's memory
+12–20 ms, the heaps' records 8–17 ms, waiting for flights up to 12 ms, the write watch 6–9 ms; then 14–27 ms copying
+back. The 1,500–2,800 draws a frame "dropped without a host pipeline" there are mostly the ray-tracing builder's
+dispatches and passes, left out on purpose. So there are two walls: the CPU's preparing in gameplay, the card's
+waits for idle in cutscenes.
+
+The plan from here, in order:
+
+1. **A frame of mission 1 to work on** (`victory replay`): the diagnostics build and `runs\ab-tools\Record-Frame.cmd`
+   / `Capture-Now.cmd` are ready; the user records one heavy frame. The replay then gives the card's side
+   (`--timing detailed`, `--no-barriers`, `--merge-barriers` as upper bounds) without playing.
+2. **Narrow barriers on the card** (code, this change): a barrier group that orders shader writes is recorded with
+   the stages the title named (`SyncBefore`/`SyncAfter`, an enhanced global barrier) instead of "all before all", so
+   the driver need not drain work the title did not ask to wait for. Off by default (`VICTORY_GROUP_SYNC=1`), with
+   a fallback to the old barrier whenever the group names copies, render targets or anything not understood, or
+   whenever the list recorded a write of ours since the last barrier.
+3. **The submitting thread in gameplay**: measured per item above; first the refresh flushes (thousands of
+   unchanged copies a frame each cost a look), then the copy-back running after the card instead of beside the next
+   preparing. Each change with its own counter in the log, so one run shows what it did.
+4. **The second queue** (`VICTORY_ASYNC_QUEUE=plan` exists as a plan): the title's compute work beside its drawing,
+   once 2 and 3 are measured.
+
 ### Phase 1: fit in memory (stability before speed)
 
 The goal is engine commit under 14 GB and VRAM under 5.5 GB, with the first mission visible and playable at any

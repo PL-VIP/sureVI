@@ -571,8 +571,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // sureVI: what the groups order, read now (they are the title's only
     // during the call): the stream keeps that word, not the groups.
     // SAFETY: the title passes `count` groups (or null).
-    let kind = unsafe { super::groups::summary(count, groups) };
-    front(this).put(BARRIER_GROUPS, &[u64::from(count), kind.word()]);
+    let (kind, scope) = unsafe { super::groups::read(count, groups) };
+    let [syncs, accesses] = scope.words();
+    front(this).put(BARRIER_GROUPS, &[u64::from(count), kind.word(), syncs, accesses]);
 }
 extern "system" fn viewports(this: This, count: u32, items: *const D3D12_VIEWPORT) {
     let count = if items.is_null() { 0 } else { count };
@@ -752,7 +753,12 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             BARRIER => {
                 super::barrier(list, n as u32, at_or(w, 1));
             }
-            BARRIER_GROUPS => super::recorded_groups(list, n as u32, super::groups::Kind::of_word(w.get(1))),
+            BARRIER_GROUPS => super::recorded_groups(
+                list,
+                n as u32,
+                super::groups::Kind::of_word(w.get(1)),
+                super::groups::Scope::of_words(w.get(2), w.get(3)),
+            ),
             VIEWPORTS => state::viewports(list, n as u32, at(w, 1, n)),
             SCISSORS => state::scissors(list, n as u32, at(w, 1, n)),
             BLEND_FACTOR => state::blend_factor(list, at(w, 1, n)),
