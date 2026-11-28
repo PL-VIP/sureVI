@@ -95,3 +95,6 @@ scene load at 7.5 minutes: 36.1 GB committed of a 37.3 GB limit, with the emerge
   before a first commit (ignored files, binaries, paths of the machine, `cargo xtask policy`) and commits nothing.
 - `.gitignore` also keeps `runs/`, logs, csv files and the game's own folder out of git. NVIDIA's and AMD's files
   were ignored already (`nvidia-sdk/`, `amd-sdk/`).
+- Messages the engine prints or writes to the crash log start with `sureVI:` (they said `VIctory:`): panics,
+  crash records, host GPU failures, the commit limit, unimplemented imports, profile and stack dumps, timer
+  reports. Built on the laptop; the `thunks` unit tests pass.
