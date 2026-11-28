@@ -1,0 +1,97 @@
+# sureVI changes to the base engine
+
+The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
+here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
+
+## 2026-11-28: render-target reserve follows the card's budget
+
+`crates/victory-gpu/src/resource.rs`, `default_targets_reserve`.
+
+The texture queue keeps room on the card for render targets that are not made yet:
+`VICTORY_CARD_ROOM_FOR_TARGETS_MB`, 3,072 MB. That figure was sized for a 1440p Series X frame on cards with
+10 GB or more. On the RTX 3060 Laptop (6 GB, budget about 5,200 MB, texture line about 4,700 MB) it held back
+about half the card while the world loads. That is also when the game bakes its characters' skin from textures
+picked by index. The first runs showed "no room, new textures wait" for the whole session, and character heads
+were drawn without skin.
+
+Budgets of 8 GiB or less now keep a fifth of the budget (at least 768 MiB) instead. Larger cards keep 3,072 MiB.
+Setting the switch still overrides both.
+
+Status: built and unit-tested on the laptop (`sure_vi_tests`, 1 passed). In the 2026-11-28 11:53 run character heads were drawn with skin again (seen by the user in the opening cutscene). The same run crashed on skipping the cutscene: see the measurements log.
+
+## 2026-11-28: small textures placed at 4 KiB multiples by default
+
+`apps/victory/src/play.rs`, `VICTORY_POOL_SMALL` in the launcher's settings, now `1` (the engine's own default).
+The base launcher had set it to `0`.
+
+With `VICTORY_POOL_STATS=1` on the RTX 3060 Laptop (Series S, the same gameplay scene of about 4,500 draws a
+frame):
+
+| | 64 KiB multiples (base) | 4 KiB multiples (sureVI) |
+|---|---|---|
+| Texture blocks | 45 (2,880 MB) | 35 (2,240 MB) |
+| Held by textures | 1,837 MB for 14,953 textures | 1,292 MB for 16,316 textures |
+| Small textures (≤ 64 KiB) | ~13,700 holding ~900 MB | 14,574 holding 161 MB |
+| GPU time per frame | 340–390 ms | 47–66 ms |
+| Frame rate | 2.2–2.5 fps | 9.3–10.8 fps |
+
+On a 6 GB card the 64 KiB rounding pushed the card about 600 MB past its budget, and Windows moved resources to
+system memory, where the GPU reads them over PCIe. Upstream kept 64 KiB after two device losses in the Belobug
+fork, in 4 KiB-placed textures. None happened in the first 9 minutes of play here. `--set VICTORY_POOL_SMALL=0`
+goes back if one does.
+
+## 2026-11-28: memory ownership line in the log (diagnostic)
+
+`crates/victory-gpu/src/host.rs`, `sure_vi_memory_line`; `crates/victory-gpu/src/pool.rs`, `block_counts`.
+
+The engine now logs a `sureVI memory:` line every five seconds, in release builds too. It shows the host lists
+(alive, never reset, made), the preludes, the list scratch chunks (and how many of them are spare), other list
+uploads, staging blocks and texture blocks. The first reading in gameplay (run 132026) was: 1,445 host lists,
+158 preludes, 132 MB of list scratch, 3 staging blocks (192 MB) and 34 texture blocks (2,176 MB on the card).
+So the 4 MiB × ~700 regions (2.7 GB) and the 64 MiB × ~42 regions (2.6 GB) in the process are **not** scratch
+or staging memory. The next suspects are the driver's command allocators (one per host list and prelude) and
+the host copies of title memory in write-combined memory (6.8 GB). `tools/baseline.ps1` records the region
+sizes (`memsizes.txt`, `memcensus.csv`).
+
+## 2026-11-28: the page file grows before the title starts, with an emergency reserve
+
+`crates/victory-gpu/src/residency.rs`: `grow_commit_limit`, `release_reserve_if_short`, `physical_memory_bytes`.
+`apps/victory/src/play.rs`: `grow_commit_for_title`.
+
+On PCs with less than 24 GB of RAM, `victory play` first asks Windows for a commit limit of 40 GB
+(`VICTORY_COMMIT_TARGET_GB`; 0 turns it off). It does this by committing memory in 256 MiB pieces that are
+never touched, so they use no physical memory. It keeps 3 GB of those pieces as an emergency reserve
+(`VICTORY_COMMIT_RESERVE_GB`) and releases the rest. The reserve goes back the moment the commit left falls
+under 2 GB, which leaves room for the burst of a scene load.
+
+Why: the page file grew only while scenes loaded, and once it fell behind: E_OUTOFMEMORY at 34.6 GB of a 35.1 GB
+limit when a cutscene was skipped. A first version that grew the page file and released everything was measured
+on 2026-11-28 at 14:10: the limit went from 33.4 to 40.5 GB, then shrank back to 33.4 GB within 90 seconds. With
+a fixed page file nothing can grow, and the launcher says so.
+
+## 2026-11-28: back lists give up their host list when submitted
+
+`crates/victory-gpu/src/list.rs` (`lazy_back`, `ensure_host`, `detach`, `detach_parts`) and
+`crates/victory-gpu/src/list/thin.rs` (`back_list`).
+
+With `VICTORY_THIN=1` (on in the launcher) the title's calls are translated into lists of ours ("back lists").
+At each submission a back list used to receive a new host list at once: two command allocators and two D3D12
+lists, left open. A back list stays with its recording until the title resets its own list, and the title keeps
+a recording on every list it has. In gameplay on the reference laptop that was 1,485 host lists alive, about
+1,200 of them fresh and never recorded into, and some 700 regions of 4 MiB (2.7 GB of commit) in the process.
+
+Now a submitted back list keeps no host list; it gets one from the idle pool when it is used for the next
+recording. `VICTORY_LAZY_BACKS=0` restores the old behaviour.
+
+Why: run 160538 (DLSS Performance, 11 fps) ended with E_OUTOFMEMORY when a host list could not be reset during a
+scene load at 7.5 minutes: 36.1 GB committed of a 37.3 GB limit, with the emergency reserve already used.
+
+## 2026-11-28: names for the GitHub repository (https://github.com/PL-VIP/sureVI)
+
+- The window title ends in `| sureVI <fps> fps ...` (`crates/victory-gpu/src/host.rs`; it said `VIctory-NVIDIA`).
+- Play logs are `surevi-play-<date>-<time>-<pid>.log` (`apps/victory/src/play.rs`, `LOG_PREFIX`), the script launcher's
+  `surevi-<date>-<time>.log`; the older names are still cleaned up. `.github/workflows/needs-logs.yml` asks for those names.
+- `Cargo.toml` names the repository; `Play-sureVI.cmd` starts the game; `PrepareGit.cmd` checks the repository
+  before a first commit (ignored files, binaries, paths of the machine, `cargo xtask policy`) and commits nothing.
+- `.gitignore` also keeps `runs/`, logs, csv files and the game's own folder out of git. NVIDIA's and AMD's files
+  were ignored already (`nvidia-sdk/`, `amd-sdk/`).
