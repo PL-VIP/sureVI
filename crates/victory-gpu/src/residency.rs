@@ -26,8 +26,42 @@ pub fn physical_memory_bytes() -> Option<u64> {
 static RESERVE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 /// The pieces the reserve and the page file's growth are committed in.
 const PIECE: usize = 256 << 20;
-/// Commit left under which the reserve goes.
-const RESERVE_FLOOR: u64 = 2 * GIB;
+/// Commit left under which the reserve goes. (sureVI: 3 GiB, was 2: the
+/// skipped opening cutscene's load took the last 1.6 GiB within a second and
+/// the title wrote through a null pointer, 2026-11-28 run play-base.)
+const RESERVE_FLOOR: u64 = 3 * GIB;
+
+/// sureVI: how often [`start_commit_watch`]'s thread looks at the commit left.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// sureVI: a thread of ours that gives the emergency reserve back the moment
+/// the commit left falls under [`RESERVE_FLOOR`] (`VICTORY_COMMIT_WATCH`; on
+/// with a reserve, `0`: off). Without it the reserve was looked at once a
+/// second (the submissions' sweep) or when the texture pass sampled the
+/// commit, and a scene's load outran both: the commit went from 6 to 1.6 GiB
+/// left between two samples and the title failed an allocation. A look is one
+/// `GlobalMemoryStatusEx`; the reserve is filled again as before
+/// ([`rearm_reserve`], from the sweep).
+pub fn start_commit_watch() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("VICTORY_COMMIT_WATCH").is_some_and(|v| v == "0") {
+        return;
+    }
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("sureVI commit watch".into()).spawn(|| {
+            loop {
+                std::thread::sleep(WATCH_EVERY);
+                if RESERVE_WANTED.load(Ordering::Relaxed) == 0 {
+                    continue;
+                }
+                if let Some(status) = memory_status() {
+                    AVAILABLE_COMMIT.store(status.ullAvailPageFile, Ordering::Relaxed);
+                    release_reserve(status.ullAvailPageFile, true);
+                }
+            }
+        });
+    });
+}
 
 /// sureVI: has Windows grow a system-managed page file before the title
 /// runs, so that the commit limit is at least `want` bytes, and keeps
@@ -88,11 +122,22 @@ pub fn grow_commit_limit(want: u64, keep: u64) -> Option<(u64, u64)> {
 /// (`available`) is under [`RESERVE_FLOOR`]: as much as that needs and no
 /// more, so that what is left still covers the next scene's burst.
 fn release_reserve_if_short(available: u64) {
+    release_reserve(available, false);
+}
+
+/// [`release_reserve_if_short`]; `wait`: for the reserve's lock (the watch's
+/// thread, which has nothing else to do), else not at all if it is taken.
+fn release_reserve(available: u64, wait: bool) {
     use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
     if available >= RESERVE_FLOOR {
         return;
     }
-    let Ok(mut reserve) = RESERVE.try_lock() else { return };
+    let mut reserve = if wait {
+        RESERVE.lock().unwrap_or_else(|e| e.into_inner())
+    } else {
+        let Ok(reserve) = RESERVE.try_lock() else { return };
+        reserve
+    };
     if reserve.is_empty() {
         return;
     }

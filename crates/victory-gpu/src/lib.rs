@@ -115,7 +115,7 @@ pub use host::on_failure;
 pub use upload::reserve_space as reserve_upload_space;
 /// sureVI: grows a system-managed page file before the title runs.
 #[cfg(windows)]
-pub use residency::{grow_commit_limit, physical_memory_bytes};
+pub use residency::{grow_commit_limit, physical_memory_bytes, start_commit_watch};
 
 /// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
 /// off while the title runs (`ab`).

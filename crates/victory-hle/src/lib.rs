@@ -31,7 +31,7 @@ pub use victory_gpu::save_share;
 #[cfg(windows)]
 pub use victory_gpu::reserve_upload_space;
 #[cfg(windows)]
-pub use victory_gpu::{grow_commit_limit, physical_memory_bytes};
+pub use victory_gpu::{grow_commit_limit, physical_memory_bytes, start_commit_watch};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 

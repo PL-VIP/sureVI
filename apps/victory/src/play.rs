@@ -894,7 +894,11 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     {
         s.insert("VICTORY_MFG_UNLOCKER".to_owned(), "1".to_owned());
     }
+    // sureVI: only where DLSS frame generation is on or made ready (`VICTORY_FRAMEGEN`): without it
+    // there is nothing to unlock, and the loaded mod still took 3.7 % of the submitting thread
+    // in its present hooks (gameplay profile, 2026-11-29, `--no-framegen-ready`).
     if s.get("VICTORY_MFG_UNLOCKER").is_some_and(|v| v == "1")
+        && s.contains_key("VICTORY_FRAMEGEN")
         && let Some(dll) = mfg_dll()
     {
         s.insert("VICTORY_MFG_UNLOCKER_DLL".to_owned(), dll.to_string_lossy().into_owned());
@@ -950,15 +954,18 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
 }
 
 /// sureVI: on machines with little memory, has Windows grow its page file
-/// before the title starts (`VICTORY_COMMIT_TARGET_GB`, 40 by default on
+/// before the title starts (`VICTORY_COMMIT_TARGET_GB`, 46 by default on
 /// PCs with less than 24 GB of RAM; 0: not done) and holds part of it as an
-/// emergency reserve. Loading a scene took the commit of a 16 GB laptop to
-/// 34.6 GB, and a page file that grew only then lagged behind once
-/// (E_OUTOFMEMORY when a cutscene was skipped).
+/// emergency reserve (`VICTORY_COMMIT_RESERVE_GB`, 6), which a thread of ours
+/// gives back the moment the commit runs short (`start_commit_watch`).
+/// Loading a scene took the commit of a 16 GB laptop to 34.6 GB, and a page
+/// file that grew only then lagged behind once (E_OUTOFMEMORY when a cutscene
+/// was skipped); with 40 and 3 the skip's load still took the last 1.6 GB of a
+/// 38.5 GB limit and the title wrote through a null pointer (2026-11-28).
 fn grow_commit_for_title() {
     const GIB: f64 = (1u64 << 30) as f64;
     let ram = victory_hle::physical_memory_bytes().unwrap_or(0);
-    let default_gb = if ram > 0 && ram < 24 << 30 { 40 } else { 0 };
+    let default_gb = if ram > 0 && ram < 24 << 30 { 46 } else { 0 };
     let gb = std::env::var("VICTORY_COMMIT_TARGET_GB")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -967,12 +974,14 @@ fn grow_commit_for_title() {
         return;
     }
     // Of what is committed for it, this much is held as an emergency reserve, given back
-    // when the commit left falls under 2 GB (`VICTORY_COMMIT_RESERVE_GB`, 3).
+    // when the commit left falls under 3 GB (`VICTORY_COMMIT_RESERVE_GB`, 6).
     let keep = std::env::var("VICTORY_COMMIT_RESERVE_GB")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(3);
-    match victory_hle::grow_commit_limit(gb << 30, keep << 30) {
+        .unwrap_or(6);
+    let grown = victory_hle::grow_commit_limit(gb << 30, keep << 30);
+    victory_hle::start_commit_watch();
+    match grown {
         Some((before, after)) if after > before => println!(
             "Commit limit raised from {:.1} to {:.1} GB (Windows grew its page file), with a reserve held for loading scenes.",
             before as f64 / GIB,

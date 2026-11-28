@@ -24,7 +24,9 @@ param(
     [string]$TestFilter = '',
     # Drive the game without a person: the engine reads keys appended to this file while it runs
     # (VICTORY_KEYS_FILE; lines like 'Enter', 'Enter 0.2 5', 'W 3').
-    [string]$KeysFile = ''
+    [string]$KeysFile = '',
+    # Another victory.exe to run (e.g. a diagnostics build in target-dev\diag); the build step is then skipped.
+    [string]$VictoryExe = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -133,8 +135,9 @@ Section 'GPU preference'
 # Optimus: Windows picks the GPU per program path. GpuPreference=2 is "High performance" in Settings > Display >
 # Graphics; it only affects victory.exe at this path and can be removed there. Asked first, so that the rest of the
 # script runs unattended.
-$victory = Join-Path $repo 'target\release\victory.exe'
-$prefKey = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+$victory = if ($VictoryExe) { (Resolve-Path $VictoryExe).Path } else { Join-Path $repo 'target\release\victory.exe' }
+if ($VictoryExe) { $SkipBuild = [switch]$true }
+$prefKey ='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 $current = (Get-ItemProperty -Path $prefKey -Name $victory -ErrorAction SilentlyContinue).$victory
 if ($current -ne 'GpuPreference=2;') {
     $answer = Read-Host 'Set Windows to run victory.exe on the high-performance (NVIDIA) GPU? [Y/n]'
@@ -343,7 +346,8 @@ if ($haveVictory -and (Test-Path $exe) -and -not $SkipRun) {
         if (-not (Test-Path $KeysFile)) { Set-Content -LiteralPath $KeysFile -Value '' -NoNewline }
         $playArgs += @('--set', "VICTORY_KEYS_FILE=$KeysFile")
     }
-    foreach ($sw in ($Switches -split '[;,]' | Where-Object { $_ -match '^\s*VICTORY_[A-Z0-9_]+=' })) {
+    # (A comma splits only before another switch: a value may hold commas, e.g. VICTORY_PROFILE.)
+    foreach ($sw in ($Switches -split ';|,(?=\s*VICTORY_)' | Where-Object { $_ -match '^\s*VICTORY_[A-Z0-9_]+=' })) {
         $playArgs += @('--set', $sw.Trim())
     }
     Note ("run: victory.exe {0} for {1} s" -f ($playArgs -join ' '), $RunSeconds)

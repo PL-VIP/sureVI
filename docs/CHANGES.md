@@ -3,6 +3,34 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: MFG Unlocker loaded only with DLSS frame generation on or ready
+
+`apps/victory/src/play.rs` (`prepare`: `VICTORY_MFG_UNLOCKER_DLL`).
+
+The F1 menu's MFG UNLOCKER (a mod that lets DLSS frame generation run on RTX 20 and 30 cards) was loaded whenever it
+was chosen, also with `--no-framegen-ready`, where frame generation is neither on nor ready and there is nothing to
+unlock. In the gameplay CPU profile its present hooks took 3.7 % of the submitting thread. It is now loaded only when
+`VICTORY_FRAMEGEN` is set (DLSS frame generation on, or ready to be switched on in the F1 menu). Launcher tests pass.
+
+## 2026-11-29: a commit watch, a larger reserve and a higher target (on by default)
+
+`crates/victory-gpu/src/residency.rs` (`start_commit_watch`, `release_reserve`, `RESERVE_FLOOR`),
+`apps/victory/src/play.rs` (`grow_commit_for_title`).
+
+A driven gameplay run (opening cutscene skipped, then a walk) crashed 37 s after the world appeared: the skip's load
+took the commit from 6 to 1.6 GB left of a 38.5 GB limit between two looks at the reserve, an allocation of the
+title's failed and it wrote through a null pointer (`0xc0000005 ... write 0x0`). The page file was 24,576 MB
+initial, 32,768 MB at most: a page file grown ahead shrinks back to its initial size within about 90 s, so what
+protects a load is the reserve, given back as the commit runs short, and that was looked at once a second (the
+submissions' sweep) or when the texture pass sampled it.
+
+Now: a thread of ours looks every 20 ms and gives the reserve back the moment the commit left falls under 3 GB
+(was 2 GB); the reserve is 6 GB (was 3, `VICTORY_COMMIT_RESERVE_GB`); the target the page file is grown to before
+the title starts is 46 GB (was 40, `VICTORY_COMMIT_TARGET_GB`), which a 32 GB maximum page file allows on 16 GB.
+`VICTORY_COMMIT_WATCH=0` turns the thread off. On by default: it acts only when the commit is about to run out,
+where the alternative is a crash. Status: five driven gameplay runs with the skip since, none crashed (peak commit
+45.5 GB, the page file grown to 41.6 GB, five reserve releases in one run).
+
 ## 2026-11-28: narrow barriers for barrier groups of shader writes (switch, off by default)
 
 `crates/victory-gpu/src/list/groups.rs` (`Scope`, `narrow`), `crates/victory-gpu/src/list.rs` (`group_sync`,
@@ -20,8 +48,9 @@ list that recorded anything other than the title's draws and dispatches since it
 fills, writes, work of ours: `List::other`, set in `host_list`, at close and reset), and devices without enhanced
 barriers. The frame line counts narrow and old ones.
 
-Status: unit tests for the scope and the narrowing in `list::groups`; built in `target-dev`. Not run in the game: to
-be measured (frame time, and the frame line's split) and looked at on screen, alone and with `VICTORY_GROUP_ACCESS`.
+Status: unit tests for the scope and the narrowing in `list::groups`. **On the driven gameplay route the user saw
+Lucia's face distorted** (skinning results drawn before they were finished): a narrow barrier misses an ordering the
+translation relies on. Stays off; not to be used until that is found.
 
 ## 2026-11-28: barrier groups read for what they order (switch, off by default)
 

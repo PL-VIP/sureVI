@@ -129,6 +129,15 @@ The plan from here, in order:
 3. **The submitting thread in gameplay**: measured per item above; first the refresh flushes (thousands of
    unchanged copies a frame each cost a look), then the copy-back running after the card instead of beside the next
    preparing. Each change with its own counter in the log, so one run shows what it did.
+   *Update 2026-11-29, from a CPU profile on the driven route:* the largest single item is **35 % of the submitting
+   thread waiting for flights** because small constant-buffer fills (0x180–0x1e0 bytes) land in the title's 174 MB
+   heap, which "a view in a table" declares written whole four times a frame, and the card steps refuse to do them
+   behind the flights (`card_steps.rs`, `BEHIND_PLACED`: a placed copy in the same submission). `VICTORY_FILL_TITLE=1`
+   did not move that wait. Next: find which placed copy blocks, and let the fills that do not meet it go on the card;
+   the history of that code (skin drawn as noise when it was wrong) means each step is looked at on screen. Then the
+   refresh hand-out (18 %) and the write watch (6 %).
+   Measuring: the driven route's fps spreads ±15 % run to run with what is in view, so a change is judged by the
+   counter it aims at, and by fps only over several runs.
 4. **The second queue** (`VICTORY_ASYNC_QUEUE=plan` exists as a plan): the title's compute work beside its drawing,
    once 2 and 3 are measured.
 
