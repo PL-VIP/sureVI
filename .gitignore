@@ -9,6 +9,9 @@
 
 # Build output
 /target/
+/target-dev/
+# Written by Nsight Graphics next to the program it profiles.
+imgui.ini
 /tests/fixtures/*/target/
 
 # Local configuration (contains paths to YOUR files)

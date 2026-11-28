@@ -3,6 +3,27 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-28: barrier groups read for what they order (switch, off by default)
+
+`crates/victory-gpu/src/list/groups.rs` (new), `crates/victory-gpu/src/list.rs` (`barrier_groups`, `recorded_groups`,
+`group_access`), `crates/victory-gpu/src/list/thin.rs` (the stream keeps a word for what a call's groups order), the
+frame line in `crates/victory-gpu/src/host.rs`.
+
+The title's enhanced barriers (`Barrier(groups)`) were never read: every call became one unordered access barrier
+on every resource, ~807 a frame, and counting what was recorded between them showed nearly all follow real shader
+work (entry below). The groups say what they order: per barrier the accesses before and after. Each call is now
+read at the call (the thin stream keeps one word, as the groups are the title's only during the call) into one of:
+reads only before and after; texture barriers whose only writes before are render targets or depth (or a read
+before and a target written after); a write ordered (unordered access, copy, resolve before, or a read before and a
+write after of a buffer or of everything; COMMON counts as any access); not read (a type, count or bit this does not
+know, split barriers). The frame line counts each kind. `VICTORY_GROUP_ACCESS=1` leaves out the barrier for calls
+whose groups order reads only, which order no write. `=2` also for the render-target kind: the host moves a
+texture to the state its use needs, but a shader that reads a target through the view heap is not seen by that, so
+this may show a target before it is finished: to be looked at on screen. Off by default.
+
+Status: unit tests for the reading (synthetic groups) in `list::groups`. Not run in the game yet: the next run's
+frame line says how many calls are of each kind, and so what `=1` and `=2` can gain.
+
 ## 2026-11-28: barrier groups counted, and left out where they order nothing (switch, off by default)
 
 `crates/victory-gpu/src/list.rs` (`barrier_groups`, `lean_barriers`, `List::quiet`), `crates/victory-gpu/src/draw.rs`
@@ -16,7 +37,8 @@ or nothing. The frame line counts the groups of each kind. `VICTORY_LEAN_BARRIER
 recorded since the one before; `=2` also one with only non-storing draws since. The first group of a list is always
 recorded. Off by default.
 
-Status: built, `list::` unit tests pass (7). A/B run with `=1` started, result not recorded yet.
+Status: built, `list::` unit tests pass (7). A/B with `=1`: 12.3 fps against 12.8 (noise); of ~807 groups a frame
+~1 had nothing recorded since the one before and ~44 only non-storing draws (`docs/measurements.md`).
 
 ## 2026-11-28: render-target reserve follows the card's budget
 

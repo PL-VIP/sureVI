@@ -18,6 +18,7 @@ use crate::object::{
 use crate::queue::Written;
 use crate::resource::PAGEABLE_IIDS;
 
+pub(crate) mod groups;
 #[cfg(windows)]
 pub(crate) mod thin;
 
@@ -2436,8 +2437,46 @@ extern "system" fn wait_value64(this: This, address: u64, comparison: u32, refer
 /// global barriers with layouts instead of states. Every host use of a
 /// title texture (clears, copies) moves its host copy to the state it needs
 /// first, so only their ordering matters: one barrier on every shader
-/// write (the title's buffer barriers order compute passes).
-extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
+/// write (the title's buffer barriers order compute passes). What the groups
+/// order is read here, while they are the title's to read ([`groups`]).
+extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    // SAFETY: the title passes `count` groups (or null).
+    let kind = unsafe { groups::summary(count, groups) };
+    recorded_groups(this, count, kind);
+}
+
+/// sureVI: barrier groups by [`groups::Kind`] since the last frame line
+/// (reads only, render targets, ordering, not read), and those left out for
+/// their kind (`VICTORY_GROUP_ACCESS`).
+#[cfg(windows)]
+static GROUP_KINDS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// sureVI: [`GROUP_KINDS`], taken.
+#[cfg(windows)]
+pub(crate) fn group_kind_stats() -> [u64; 5] {
+    GROUP_KINDS.each_ref().map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// sureVI: which barrier groups are left out for what they order
+/// (`VICTORY_GROUP_ACCESS`; 0, the default, none): `1` those whose barriers
+/// have only reads (or no access) before and after them, which order no
+/// write; `2` also those of textures whose only writes before are render
+/// targets and depth, which relies on the host's transitions of the targets
+/// and may show what a shader reads through the view heap too early (to be
+/// looked at on screen). See [`groups`].
+#[cfg(windows)]
+pub(crate) fn group_access() -> u8 {
+    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| match std::env::var("VICTORY_GROUP_ACCESS").as_deref().map(str::trim) {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
+}
+
+/// [`barrier_groups`] with what the groups order already read (the thin
+/// stream keeps that and not the groups).
+pub(crate) fn recorded_groups(this: This, count: u32, kind: groups::Kind) {
     // Diagnostics: counted, and left out under `VICTORY_BARRIER_TEST=groups`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if count > 0 {
@@ -2461,8 +2500,16 @@ extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
         if since >= 1 {
             BARRIER_GROUPS[since as usize].fetch_add(1, Relaxed);
         }
+        GROUP_KINDS[kind as usize].fetch_add(1, Relaxed);
         if since >= 1 && since + lean_barriers() >= 3 {
             BARRIER_GROUPS[3].fetch_add(1, Relaxed);
+            return;
+        }
+        // sureVI: a group that orders no write (`group_access`). What was
+        // recorded before it stays unordered against what follows, as the
+        // title asked: `quiet` is left as it was.
+        if groups::may_leave_out(kind, group_access()) {
+            GROUP_KINDS[4].fetch_add(1, Relaxed);
             return;
         }
         // SAFETY: the same layout; no resource named.
@@ -2472,7 +2519,7 @@ extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
         quiet.store(2, Relaxed);
     }
     #[cfg(not(windows))]
-    let _ = (this, count);
+    let _ = (this, count, kind);
 }
 
 /// The bottom-of-pipe value writes `(address, value, flush, flags)`, 32 and

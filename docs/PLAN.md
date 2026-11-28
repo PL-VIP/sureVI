@@ -100,6 +100,13 @@ for the card to go idle 36 % of the frame (689 times), between ~8,200 dispatches
 title's own waits translated wider than the console needed) and make them narrower or fewer, and look at how small
 the dispatches between them are. `VICTORY_CARD_AWAKE=0` is within noise.
 
+**Third update.** Counting what is recorded between barrier groups: of ~807 a frame almost all follow real shader
+work, so dropping empty ones gains nothing (`VICTORY_LEAN_BARRIERS`). The groups themselves are now read for what
+they order (`VICTORY_GROUP_ACCESS`, `docs/CHANGES.md`); the next run's frame line gives the split. Also: the A/B
+scene so far (the opening cutscene, Lucia at the window, ~12 fps) is light; the first mission's gameplay ran at
+2–3 fps for the user. **The next measurements and the next profile belong in mission 1 gameplay**, with a driven
+route there.
+
 ### Phase 1: fit in memory (stability before speed)
 
 The goal is engine commit under 14 GB and VRAM under 5.5 GB, with the first mission visible and playable at any

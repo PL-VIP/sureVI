@@ -9858,6 +9858,13 @@ impl Meter {
                      {left:.0} left out (VICTORY_LEAN_BARRIERS={})",
                     crate::list::lean_barriers()
                 );
+                let [reads, targets, orders, unread, out] = crate::list::group_kind_stats().map(|n| n as f64 / frames);
+                tracing::info!(
+                    "the title's barrier groups by what they order, per frame: {reads:.1} reads only before and after, \
+                     {targets:.1} render targets or depth of textures, {orders:.1} writes ordered, {unread:.1} not read; \
+                     {out:.1} left out for that (VICTORY_GROUP_ACCESS={})",
+                    crate::list::group_access()
+                );
             }
         }
         {
