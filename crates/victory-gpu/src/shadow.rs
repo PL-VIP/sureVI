@@ -36,6 +36,13 @@ pub(crate) struct Shadow {
     width: std::sync::OnceLock<u64>,
     pub(crate) buffer: ID3D12Resource,
     data: *mut u8,
+    /// sureVI: for a copy in card memory the CPU maps that shaders may write
+    /// (`wc_bar`): title memory's bytes as the last refresh took them, in the
+    /// PC's memory, so that a refresh writes into the mapping only the dwords
+    /// the title changed since, and not what shaders wrote there
+    /// ([`Shadow::copy_changed_mapped`]). Its bytes are written by refreshes of
+    /// ranges that lie apart, as `data`'s are.
+    snapshot: Option<Box<[std::cell::UnsafeCell<u8>]>>,
     gpu: u64,
     /// Where the title buffer starts and how long it is.
     start: u64,
@@ -2504,6 +2511,17 @@ fn send_changed() -> bool {
 /// held the same, bytes to go up, and the runs they are.
 static SEND: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// sureVI: bytes [`Shadow::copy_changed_mapped`] looked at and bytes it
+/// wrote into mapped card memory, since the start.
+pub(crate) static SNAPSHOT_WRITES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// sureVI: a zeroed snapshot of `len` bytes ([`Shadow::snapshot`]).
+fn zeroed_snapshot(len: usize) -> Box<[std::cell::UnsafeCell<u8>]> {
+    let bytes: Box<[u8]> = vec![0u8; len].into_boxed_slice();
+    // SAFETY: `UnsafeCell<u8>` has the layout of `u8`.
+    unsafe { Box::from_raw(Box::into_raw(bytes) as *mut [std::cell::UnsafeCell<u8>]) }
+}
+
 /// [`SEND`], taken.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn send_stats() -> [u64; 4] {
@@ -3427,6 +3445,7 @@ impl Shadow {
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
+            snapshot: None,
         }
     }
 
@@ -4538,6 +4557,9 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        if self.snapshot.is_some() {
+            return self.copy_changed_mapped(from, to);
+        }
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
         if self.card.is_some() && from < to && crate::host::upcheck::on() {
@@ -4553,6 +4575,49 @@ impl Shadow {
         // After the bytes are in: a snapshot taken meanwhile is not current.
         self.changed(from - start, to - start);
         self.card_changed(from - start, to - start);
+        to - from
+    }
+
+    /// sureVI: [`Shadow::copy`] of a mapped copy with a [`Shadow::snapshot`]:
+    /// title memory `[from, to)` (inside the buffer) is compared with the
+    /// snapshot and only the dwords that differ are written, into the snapshot
+    /// and into the mapping. Writing whole ranges there (as into a CPU's side,
+    /// whose changes go up by dwords) put back the title's old bytes over what
+    /// shaders had written in the card's memory: faces drawn smeared and
+    /// square blocks on the picture with `VICTORY_WC_BAR=1` (2026-11-29).
+    fn copy_changed_mapped(&self, from: usize, to: usize) -> usize {
+        thread_local! {
+            /// A page of title memory, as read.
+            static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let Some(snapshot) = &self.snapshot else { return 0 };
+        let start = self.start as usize;
+        let base = snapshot.as_ptr().cast::<u8>().cast_mut();
+        let mut written = 0;
+        TITLE.with_borrow_mut(|title| {
+            title.resize(PAGE, 0);
+            let mut at = from;
+            while at < to {
+                let n = (PAGE - at % PAGE).min(to - at);
+                let title = &mut title[..n];
+                // (Pages that are not there read as zeros.)
+                crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
+                // SAFETY: inside the snapshot (the copy's own length); the
+                // parts of a refresh lie apart, so nothing else writes these
+                // bytes now (`UnsafeCell`).
+                let held = unsafe { std::slice::from_raw_parts_mut(base.add(at - start), n) };
+                for (a, len) in dword_runs(at, held, title, 0) {
+                    held[a..a + len].copy_from_slice(&title[a..a + len]);
+                    // SAFETY: inside the mapping, which the CPU only writes.
+                    unsafe { std::ptr::copy_nonoverlapping(title.as_ptr().add(a), self.data.add(at - start + a), len) };
+                    self.changed(at - start + a, at - start + a + len);
+                    written += len;
+                }
+                at += n;
+            }
+        });
+        SNAPSHOT_WRITES[0].fetch_add((to - from) as u64, Ordering::Relaxed);
+        SNAPSHOT_WRITES[1].fetch_add(written as u64, Ordering::Relaxed);
         to - from
     }
 
@@ -4625,6 +4690,13 @@ impl Shadow {
             // SAFETY: inside the mapping of the CPU's side, in a range no
             // refresh writes; the lock keeps the landing out.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(from), bytes.len()) };
+        } else if let Some(snapshot) = &self.snapshot {
+            // sureVI: a mapped copy: the card's copy writes the mapping; the
+            // snapshot takes what title memory now holds, so that the next
+            // refresh does not write it again over what shaders made of it.
+            // SAFETY: inside the snapshot (the copy's length), in a range no
+            // refresh writes now.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), snapshot.as_ptr().cast::<u8>().cast_mut().add(from), bytes.len()) };
         } else if let Some(snapshot) = self.before.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             // SAFETY: the snapshot's allocation holds the copy's length.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), snapshot.as_mut_ptr().add(from), bytes.len()) };
@@ -5478,6 +5550,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
             shadow.mapped = true;
             *shadow.wc.get_mut() = 2;
+            // sureVI: refreshes write only what the title changed (the new
+            // buffer and the snapshot are both zeros).
+            shadow.snapshot = Some(zeroed_snapshot(len as usize));
             entry.shadow = Some(Arc::new(shadow));
             return entry.shadow.clone();
         }

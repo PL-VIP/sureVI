@@ -3,6 +3,22 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: `VICTORY_WC_BAR` draws right now, but is slower (stays off)
+
+`crates/victory-gpu/src/shadow.rs` (`Shadow::snapshot`, `copy_changed_mapped`, `placed_copy`).
+
+Why it smeared faces: a refresh of a copy with two sides writes the CPU's side and sends up only what changed (by
+dwords where shaders store), so what shaders wrote in the card's copy stays. A copy in mapped card memory has no
+CPU's side to compare with (reading the mapping crosses the bus), so its refreshes wrote whole ranges of title memory
+into it, over what shaders had written there (skinned vertices among them). Such a copy now keeps title memory's
+bytes as last taken in the PC's memory (a snapshot) and writes into the mapping only the dwords the title changed;
+a copy done at its place in a list updates the snapshot too.
+
+Window pictures of the same cutscene moment: Lucia's face is right with it now. But the frame is slower on the same
+scene: 6-9 fps where the run without it has 10-12, and a stall at the first load (the snapshots are made and
+compared whole at first). So it stays off; what it saves on the card (no sends, hashes or compares for those
+buffers) is not yet worth the CPU's compare against the snapshot.
+
 ## 2026-11-29: which of the two was it: `VICTORY_WC_BAR` (off); batched descriptor copies on again
 
 Pictures of the game's window alone (`PrintWindow`, `runsb-tools\shots.ps1`) at the same moments of the same
