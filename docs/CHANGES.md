@@ -3,7 +3,14 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
-## 2026-11-29: write-combined title buffers live in card memory the CPU writes (on by default)
+## 2026-11-29: `VICTORY_WC_BAR` and batched descriptor copies off again
+
+The user played with both on and it was not playable: random flashes of light, faces distorted, textures on faces not
+loading; before them it was fine. Both change what shaders see (where title buffers lie, the descriptors of a table),
+so both are off again (`VICTORY_WC_BAR=0` in the launcher, `VICTORY_BATCH_DESCRIPTORS` on only with `=1`) until each is
+looked at on screen alone. The driven route's counters said nothing of this: it has to be watched.
+
+## 2026-11-29: write-combined title buffers live in card memory the CPU writes (off again)
 
 `apps/victory/src/play.rs` (`SETTINGS`: `VICTORY_WC_BAR=1`), the base's `wc_bar` in `crates/victory-gpu/src/shadow.rs`.
 
@@ -42,7 +49,7 @@ now the newest 32 idle lists stay, and the pool holds at most 32 until the commi
 (`crate::residency::commit_short`). A load that needs lists again makes them
 anew (the CPU cost the pool saves, for the frames of a load only). List unit tests pass.
 
-## 2026-11-29: a table's descriptor copies in one call (on by default)
+## 2026-11-29: a table's descriptor copies in one call (off again)
 
 `crates/victory-gpu/src/descriptor/host.rs` (`HostHeap::copy_listed`, `flush_listed`, `batch_descriptors`),
 `crates/victory-gpu/src/draw.rs` (`FlushListed` in the making of a table's dynamic slots).
