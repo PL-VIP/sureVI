@@ -3,6 +3,21 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: streamed textures whose ends are away are no longer passed over (from VIctory-Hydra)
+
+`crates/victory-gpu/src/texture.rs` (`mapped_bytes`), after VIctory-Hydra 47c7e3b (itself after Vice-Tay 2a577f8, #365).
+
+The user saw many black or missing textures, most in cutscenes. The texture queue showed thousands of slots due, the
+oldest written 82 and up to 628 frames before, and "passed over unmapped" counted 17,033 in five minutes:
+`mapped_bytes` answered "none" for a texture whose first and last pages were both away, but a streamed texture's
+first resident mip can lie in the middle of its range, so such a texture was never uploaded. Now without its first
+page the memory's regions are walked and the readable pages counted (guard and no-access pages not). Same scene:
+"passed over unmapped" 13,331 against 17,033, slots due at the end 120 against 472; pictures unchanged where
+nothing was missing. Texture unit tests pass.
+
+Also tried and set aside: VIctory-Hydra's whole shader translator in place of ours (it builds with one function put
+back, but its translations and our layer do not fit: a black screen with white blocks).
+
 ## 2026-11-29: the engine's quality settings patched lower at the start (ported from VIctory-Hydra; on)
 
 `crates/victory-loader/src/engine.rs` and `patch.rs` (ported from ToLIManl/VIctory-Hydra 48f1022, GPL-3.0-or-later,
