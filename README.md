@@ -159,7 +159,7 @@ registered on your account, once:
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications), **New Application**, name it
    `sureVI` (Discord shows it as "Playing sureVI").
 2. Copy its **Application ID** (General Information).
-3. Put it alone in `%LOCALAPPDATA%ictory\discord-app-id.txt`, or set `VICTORY_DISCORD_APP_ID`.
+3. Put it alone in `%LOCALAPPDATA%\victory\discord-app-id.txt`, or set `VICTORY_DISCORD_APP_ID`.
 
 Discord must be running (the desktop app). Without an id the launcher says so in one line and does nothing else.
 
