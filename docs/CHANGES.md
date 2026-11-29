@@ -3,6 +3,28 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: constant fills no longer hold the submitting thread (on by default)
+
+`crates/victory-gpu/src/host/card_steps.rs` (`placed_read_on_cpu`, `placed_ahead`, `PLACED_READERS`),
+`apps/victory/src/play.rs` (`SETTINGS`).
+
+The largest item of the submitting thread in gameplay (CPU profile on the driven route): 35 % of it waiting for
+flights, because constant-buffer fills of 0x180-0x1e0 bytes land in the title's 174 MB heap, which "a view in a table"
+declares written whole four times a frame. The card steps would do those fills behind the flights, but refused the
+submission for a copy at its place in one of its lists (`BEHIND_PLACED`). The base's two answers to that were off:
+`VICTORY_PLACED_READS` (a fill behind such a copy reads the copy's source on the card) and `VICTORY_PLACED_ORDER`
+(the submission cut behind the copy). With them on, the refusal moved to `PLACED_READER`: a step on the CPU that reads
+the copy's destination. The new counter (frame line "refused for what reads a copy at its place's destination") showed
+that step to be a fill **ahead** of the copy in the submission. Such a step is to read the bytes as they were before
+the copy, and title memory holds those as long as no flight writes the destination: `VICTORY_PLACED_AHEAD=1` lets it
+be then (a reader ahead of a copy whose destination flights write still refuses).
+
+Measured on the driven gameplay route: the wait for flights 5.0 ms a frame (19-46 ms before; title memory read 4.3 ms
+against 19-41), the submitting thread's time in submissions 57 ms (75-100), refusals 0.11 a frame, all of them
+readers ahead of a destination flights write. All three are launcher defaults now. Status: the unit tests of
+`card_steps` pass; confirmation run with the defaults in `docs/measurements.md`; to be watched on screen (skin drawn
+as noise was this code's failure once, runs d1/rel2b of 2026-11-27).
+
 ## 2026-11-29: MFG Unlocker loaded only with DLSS frame generation on or ready
 
 `apps/victory/src/play.rs` (`prepare`: `VICTORY_MFG_UNLOCKER_DLL`).

@@ -62,6 +62,13 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_CARD_REHASH_RUNS", "1"),
     ("VICTORY_JOIN_COPIES", "1"),
     ("VICTORY_CARD_STEPS", "2"),
+    // sureVI: constant fills behind a copy at its place done on the card from the copy's source,
+    // the submission cut behind such a copy, and steps ahead of it not counted against it: on
+    // the driven gameplay route the submitting thread's wait for flights went from 20-46 to 5 ms
+    // a frame (docs/measurements.md, 2026-11-29).
+    ("VICTORY_PLACED_READS", "1"),
+    ("VICTORY_PLACED_ORDER", "1"),
+    ("VICTORY_PLACED_AHEAD", "1"),
     ("VICTORY_CARD_AWAKE", "1"),
     ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
     ("VICTORY_INDIRECT_WINDOW", "1"),

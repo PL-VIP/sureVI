@@ -191,21 +191,62 @@ const PLACED_READER: &str = "a step other than a fill done on the card reads wha
 /// Seen as one character's skin drawn as coloured noise for some seconds in the opening (runs
 /// d1 and rel2b of 2026-11-27, not in v5q and v6q with the same switches).
 fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
-    does.iter().enumerate().any(|(p, d)| {
+    let ahead_ok = placed_ahead();
+    let found = does.iter().enumerate().find_map(|(p, d)| {
         let Does::Placed { dst, src, len } = *d else {
-            return false;
+            return None;
         };
         if !touches(written, src, src + len) && !touches(written, dst, dst + len) {
-            return false;
+            return None;
         }
         let to = (dst, dst + len);
-        does.iter().enumerate().any(|(i, r)| match *r {
-            Does::Read { from, to: end, .. } => meet((from, end), to),
-            Does::Copy { src, len: n, .. } | Does::Fill { src, len: n, .. } => meet((src, src + n), to),
-            Does::Placed { src, len: n, .. } => i != p && meet((src, src + n), to),
-            _ => false,
-        })
-    })
+        // sureVI: a step ahead of the copy (by place in the submission) wants the bytes there
+        // before it, which title memory holds as long as no flight writes them
+        // (`placed_ahead`).
+        let dst_written = touches(written, dst, dst + len);
+        let mut left_ahead = false;
+        let reader = does.iter().enumerate().find_map(|(i, r)| {
+            let kind = match *r {
+                Does::Read { from, to: end, .. } if meet((from, end), to) => 0,
+                Does::Copy { src, len: n, .. } if meet((src, src + n), to) => 1,
+                Does::Fill { src, len: n, .. } if meet((src, src + n), to) => 2,
+                Does::Placed { src, len: n, .. } if i != p && meet((src, src + n), to) => 3,
+                _ => return None,
+            };
+            let ahead = i < p;
+            if ahead && ahead_ok && !dst_written {
+                left_ahead = true;
+                return None;
+            }
+            Some((kind, usize::from(ahead)))
+        });
+        if left_ahead {
+            PLACED_READERS[8].fetch_add(1, Ordering::Relaxed);
+        }
+        reader
+    });
+    if let Some((kind, ahead)) = found {
+        PLACED_READERS[kind * 2 + ahead].fetch_add(1, Ordering::Relaxed);
+    }
+    found.is_some()
+}
+
+/// sureVI: of the submissions [`placed_read_on_cpu`] refused, by what read the copy's
+/// destination on the CPU (a texture or plane, a buffer copy, a fill, another copy at its place)
+/// and whether it stood behind or ahead of the copy: `kind * 2 + ahead`; then at 8 the copies
+/// whose readers ahead were let be (`placed_ahead`).
+static PLACED_READERS: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// sureVI: whether steps that stand ahead of a copy at its place in the submission (by place)
+/// and read its destination no longer have the submission refused for [`PLACED_READER`] when no
+/// flight writes that destination (`VICTORY_PLACED_AHEAD=1`; off by default). Such a step is to
+/// read the bytes as they were before the copy, and title memory holds those: the copy's own bytes
+/// get there only when its flight lands. One submission a frame was refused for
+/// [`PLACED_READER`] on the driven gameplay route with `VICTORY_PLACED_READS=1`, and the
+/// submitting thread waited 20-45 ms a frame for flights (2026-11-29).
+fn placed_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PLACED_AHEAD"))
 }
 
 /// Why [`plan`] refuses for [`place`].
@@ -1041,6 +1082,24 @@ pub(super) fn log(frames: f64) {
         d[3],
         d[4],
     );
+    let r: Vec<f64> = PLACED_READERS.iter().map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    if r.iter().any(|&n| n > 0.0) {
+        tracing::info!(
+            "refused for what reads a copy at its place's destination on the CPU, per frame (behind / ahead of the copy): \
+             textures or planes {:.2} / {:.2}, buffer copies {:.2} / {:.2}, fills {:.2} / {:.2}, other placed copies {:.2} / {:.2}; \
+             {:.2} with readers ahead let be (VICTORY_PLACED_AHEAD={})",
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+            r[4],
+            r[5],
+            r[6],
+            r[7],
+            r[8],
+            u8::from(placed_ahead())
+        );
+    }
     #[cfg(feature = "diagnostics")]
     {
         let noted = NOTED.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
