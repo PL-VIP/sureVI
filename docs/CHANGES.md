@@ -3,6 +3,14 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: which of the two was it: `VICTORY_WC_BAR` (off); batched descriptor copies on again
+
+Pictures of the game's window alone (`PrintWindow`, `runsb-tools\shots.ps1`) at the same moments of the same
+scene (the user's save, mission 1, the cutscene with Lucia), one switch at a time: with `VICTORY_WC_BAR=1` Lucia's face
+and hair are smeared over each other and square blocks lie on the picture; with `VICTORY_BATCH_DESCRIPTORS=1` the
+picture is the same as without either (face, clothes, water, textures). So batched descriptor copies are on by default
+again and `VICTORY_WC_BAR` stays off until what it breaks is found.
+
 ## 2026-11-29: Discord status (Rich Presence)
 
 `apps/victory/src/discord.rs` (new), `apps/victory/src/main.rs`, `apps/victory/src/play.rs` (`KEPT`),

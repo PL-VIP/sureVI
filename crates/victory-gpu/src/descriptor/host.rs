@@ -7043,7 +7043,7 @@ thread_local! {
 /// the device at a load; four release runs with it did not.
 pub(crate) fn batch_descriptors() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BATCH_DESCRIPTORS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BATCH_DESCRIPTORS").is_none_or(|v| v != "0"))
 }
 
 /// sureVI: does the copies [`HostHeap::copy_listed`] noted on this thread,
