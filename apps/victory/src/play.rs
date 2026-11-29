@@ -96,6 +96,9 @@ const SETTINGS: &[(&str, &str)] = &[
     // A frame's texture passes within 8 ms together; helpers woken at each submission's start
     // (foxhound 0.2.0-pre.4, from its PR #13; its launcher sets 8 and 1)
     ("VICTORY_TEXSPK_PASS_MS", "8"),
+    // sureVI: that cap grown to 10 % of a long frame (20 % with a backlog, at most 60 ms): at 5-7 fps 8 ms
+    // was 3-5 % of a frame and a cut's new objects stayed black for seconds (0: the fixed cap alone)
+    ("VICTORY_TEXSPK_SHARE", "10"),
     ("VICTORY_PASSES_HOT", "1"),
     // The layer's threads a frame waits for, above normal priority (foxhound: cutscene worst second 74.8 -> 63.8 ms)
     ("VICTORY_HELPER_PRIORITY", "1"),

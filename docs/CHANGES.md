@@ -3,6 +3,25 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: the texture pass's time per frame grows with the frame (on)
+
+`crates/victory-gpu/src/draw.rs` (`texspk_share`, `frame_pass_cap`), `host.rs` (the pass line counts the runs whose
+cap grew), `apps/victory/src/play.rs` (`VICTORY_TEXSPK_SHARE=10`).
+
+At cutscene starts whole objects were black (a backyard scene: a shed, a couch, a bag, a head) until their textures
+came up. The pass over textures picked by index had 6,700-9,000 slots due after each cut, and in every run each of
+its stops (2,600-3,200 in five minutes) was at its time, none at its bytes: the launcher's 8 ms a frame
+(`VICTORY_TEXSPK_PASS_MS`) was measured on an RTX 4090 at about 40 fps, a third of a frame, and at this laptop's 5-7
+fps in mission 1 it is 3-5 % of one. Now with `VICTORY_TEXSPK_SHARE=<percent>` the frame's runs may take that share of
+the last frame instead when it is more (twice the share with 1,024 slots due or more, at most 60 ms); at 25 fps and
+up the 8 ms stays. Mission-1 driven run, same route, shots of the cuts: slot-seconds due 290,875 against 449,935
+(and 391,095 / 423,285 in two more runs without it), loads with 1,000 or more due 15 against 18-20, fps mean 13.55
+against 12.50-13.37; no black objects in the shots. `0` turns it off.
+
+Also seen: the dark square on the water ahead of the boat (run vtex, 275 s) is not caught again in two runs that did
+not reach the boat ride before their end; `VICTORY_WATER_LIGHT=0` (the water's tiled light left out) darkens all the
+water instead, so it stays on.
+
 ## 2026-11-29: streamed textures whose ends are away are no longer passed over (from VIctory-Hydra)
 
 `crates/victory-gpu/src/texture.rs` (`mapped_bytes`), after VIctory-Hydra 47c7e3b (itself after Vice-Tay 2a577f8, #365).

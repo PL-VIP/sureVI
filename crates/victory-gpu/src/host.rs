@@ -10017,6 +10017,7 @@ impl Meter {
                 if all > 0 || parts[7] > 0 {
                     let [queue, records, prints, ahead, shown, whole, checks, before] = parts;
                     let [n_frame, n_early, n_bake, t_frame, t_early, t_bake, at_time, at_bytes] = passes;
+                    let grown = crate::draw::PASS_GROWN.swap(0, Ordering::Relaxed);
                     tracing::info!(
                         "the pass over textures picked by index, its rest in the last 5 seconds: {queue} ms telling the queue \
                          what came of each slot, {records} ms reading the slots' records, {prints} ms fingerprints after uploads \
@@ -10026,7 +10027,7 @@ impl Meter {
                          queue's {} ms by the pass ({} ms by other threads), the views' {} ms by the pass ({} ms by other threads); \
                          {before} ms before the passes' loops (not in the line above); passes: {n_frame} the frame's ({} ms), \
                          {n_early} early ({} ms), {n_bake} before bakes ({} ms), {at_time} stopped at their time, {at_bytes} at their \
-                         bytes; slots taken {}: {} looked at again and unchanged, {} memory not there, {} no more of it there, \
+                         bytes, {grown} with a frame cap grown by VICTORY_TEXSPK_SHARE; slots taken {}: {} looked at again and unchanged, {} memory not there, {} no more of it there, \
                          {} nothing to bring up to date, {} held back for room, {} the same as their host copy, {} uploaded \
                          ahead, {} uploaded in the pass's list, {} read through tables",
                         rest.saturating_sub(queue + records + prints + ahead + shown + whole + checks),

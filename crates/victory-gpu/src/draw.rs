@@ -3224,7 +3224,14 @@ impl State {
                 if PASS_FRAME.swap(frame, Ordering::Relaxed) != frame {
                     PASS_FRAME_NANOS.store(0, Ordering::Relaxed);
                 }
-                pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
+                // Grown with the frame's length (`VICTORY_TEXSPK_SHARE`): a run
+                // may then take more than its own time too, up to the cap.
+                let grown = frame_pass_cap(cap, texspk_share(), last_frame_ms(), on_time >= TEXSPK_BACKLOG);
+                if grown > cap {
+                    PASS_GROWN.fetch_add(1, Ordering::Relaxed);
+                }
+                let span = span.max(std::time::Duration::from_millis(grown));
+                pass_span_left(span, grown, PASS_FRAME_NANOS.load(Ordering::Relaxed))
             }
             _ => span,
         };
@@ -5976,6 +5983,60 @@ fn texspk_pass_ms() -> Option<u64> {
     })
 }
 
+/// Slots due at a pass from which the queue counts as a backlog for
+/// [`frame_pass_cap`] (a scene cut: 6,700-7,000 due at once in mission 1).
+const TEXSPK_BACKLOG: usize = 1024;
+
+/// The longest a frame's runs of the pass may take together when grown by
+/// [`frame_pass_cap`].
+const TEXSPK_GROWN_MOST_MS: u64 = 60;
+
+/// Runs of the pass whose frame cap [`frame_pass_cap`] grew past
+/// `VICTORY_TEXSPK_PASS_MS`, since the last frame line.
+pub(crate) static PASS_GROWN: AtomicU64 = AtomicU64::new(0);
+
+/// The share of a frame, in percent, that the frame's runs of the pass over
+/// textures picked by index may take together when that is more than
+/// `VICTORY_TEXSPK_PASS_MS` (`VICTORY_TEXSPK_SHARE=<n>`, 1 to 50; unset or
+/// 0: the fixed cap alone, as before). With a backlog
+/// ([`TEXSPK_BACKLOG`] slots due) twice that share; never past
+/// [`TEXSPK_GROWN_MOST_MS`].
+///
+/// The fixed 8 ms was measured on an RTX 4090 at about 40 fps, a third of
+/// its 25 ms frame. On an RTX 3060 Laptop in mission 1 a frame takes
+/// 150-250 ms (4-7 fps) and 8 ms is 3-5 % of it: after a cut the queue held
+/// 6,700-7,000 slots due, every run of the pass stopped at its time and none
+/// at its bytes (run vtex, 2026-11-29), and the scene's new objects stayed
+/// black for seconds (the shed, couch and bag of a backyard cutscene).
+fn texspk_share() -> u64 {
+    static SHARE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SHARE.get_or_init(|| {
+        std::env::var("VICTORY_TEXSPK_SHARE").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).min(50)
+    })
+}
+
+/// The last frame's length in milliseconds, from the rate the caption
+/// shows (`None` before its first line).
+fn last_frame_ms() -> Option<f64> {
+    let fps100 = crate::host::LAST_FPS[0].load(Ordering::Relaxed);
+    (fps100 > 0).then(|| 100_000.0 / fps100 as f64)
+}
+
+/// A frame's cap for the pass's runs: `cap_ms`, or `share` percent of a
+/// frame of `frame_ms` (twice that with a `backlog`) when that is more, at
+/// most [`TEXSPK_GROWN_MOST_MS`].
+fn frame_pass_cap(cap_ms: u64, share: u64, frame_ms: Option<f64>, backlog: bool) -> u64 {
+    let Some(frame_ms) = frame_ms.filter(|ms| ms.is_finite() && *ms > 0.0) else {
+        return cap_ms;
+    };
+    if share == 0 {
+        return cap_ms;
+    }
+    let share = if backlog { share * 2 } else { share };
+    let grown = (frame_ms * share as f64 / 100.0) as u64;
+    cap_ms.max(grown.min(TEXSPK_GROWN_MOST_MS))
+}
+
 /// A run's time within the frame's cap of `cap_ms` milliseconds when the
 /// frame's runs took `spent_ns` nanoseconds already: no more than `span`.
 fn pass_span_left(span: std::time::Duration, cap_ms: u64, spent_ns: u64) -> std::time::Duration {
@@ -5999,6 +6060,20 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::staging_budget_per_frame;
+
+    #[test]
+    fn the_texspk_cap_grows_with_long_frames_only() {
+        use super::frame_pass_cap;
+        // Off, or no frame rate yet: the fixed cap.
+        assert_eq!(frame_pass_cap(8, 0, Some(200.0), true), 8);
+        assert_eq!(frame_pass_cap(8, 10, None, true), 8);
+        // A fast frame keeps the fixed cap (10 % of 25 ms is less).
+        assert_eq!(frame_pass_cap(8, 10, Some(25.0), false), 8);
+        // A slow one: its share, twice that with a backlog, at most 60 ms.
+        assert_eq!(frame_pass_cap(8, 10, Some(200.0), false), 20);
+        assert_eq!(frame_pass_cap(8, 10, Some(200.0), true), 40);
+        assert_eq!(frame_pass_cap(8, 25, Some(400.0), true), 60);
+    }
 
     #[test]
     fn a_frames_pass_runs_share_the_texspk_cap() {
