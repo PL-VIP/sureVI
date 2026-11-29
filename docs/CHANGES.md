@@ -8,7 +8,7 @@ here, newest first, with the reason and how it was measured. Comments in the cod
 `apps/victory/src/discord.rs` (new), `apps/victory/src/main.rs`, `apps/victory/src/play.rs` (`KEPT`),
 `crates/victory-gpu/src/lib.rs` (`current_fps`, from the caption's rate in `host.rs`).
 
-A thread of the launcher's talks to the Discord desktop app over its local RPC pipe (`\.\pipe\discord-ipc-N`;
+A thread of the launcher's talks to the Discord desktop app over its local RPC pipe (`\\.\pipe\discord-ipc-N`;
 no new crates): "GTA VI · Series S · DLSS Performance", the frame rate (with frame generation, both rates), the time
 since the start, the project's picture and a button to the repository. Sent every 15 s when it changed; Discord
 found again if it is closed or started late. It needs a Discord application id (README.md, Discord status); without
