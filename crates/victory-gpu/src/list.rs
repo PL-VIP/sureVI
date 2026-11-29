@@ -442,8 +442,18 @@ fn idle_most() -> (usize, u64) {
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(if small { 256 } else { IDLE_MOST.0 })
     });
+    // sureVI: while the commit is short (`crate::residency::commit_short`), a
+    // small pool: destroyed whole and filled again every 2 s, it cost the lists'
+    // making for whole runs.
+    if crate::residency::commit_short() {
+        return (lists.min(SHORT_POOL), IDLE_MOST.1);
+    }
     (lists, IDLE_MOST.1)
 }
+
+/// sureVI: the most idle host lists kept while the commit is short.
+#[cfg(windows)]
+const SHORT_POOL: usize = 32;
 
 // Idle-list trim: memory stack by skornuta (skornuta/victory-memory-stack 57fb136, GPL-3.0),
 // patch 13 (and the idle trim of its base).
@@ -451,6 +461,30 @@ fn idle_most() -> (usize, u64) {
 /// Idle lists destroyed by [`idle_trim`] since the start.
 #[cfg(windows)]
 pub(crate) static TRIMMED_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// sureVI: destroys the idle host lists but the newest [`SHORT_POOL`], with their command allocators, when the
+/// commit runs short (`crate::residency`'s watch, before it gives the reserve
+/// back); returns how many. Each holds the driver memory its largest recording
+/// needed: 2,268 lists made in a gameplay run grew the process by 5 GB
+/// ("private bytes grew 5021 MB while lists were made"), and up to 256 are kept
+/// idle on 16 GB PCs. A load that needs lists again makes them anew. The idle
+/// lists' submissions have all run, as every idle list's.
+#[cfg(windows)]
+pub(crate) fn drop_idle_lists() -> usize {
+    let gone: Vec<Idle> = {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        // The newest few stay (the pool is last in, first out): a load takes
+        // lists every frame.
+        let n = idle.0.len().saturating_sub(SHORT_POOL);
+        let gone: Vec<Idle> = idle.0.drain(..n).collect();
+        idle.1 -= gone.iter().map(|i| i.1).sum::<u64>();
+        gone
+    };
+    let n = gone.len();
+    TRIMMED_LISTS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    drop(gone);
+    n
+}
 
 /// After how many seconds an idle list nobody took is destroyed, with its
 /// command allocators: `VICTORY_LIST_POOL_IDLE_S=<seconds>`, or with

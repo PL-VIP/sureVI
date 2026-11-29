@@ -69,6 +69,11 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_PLACED_READS", "1"),
     ("VICTORY_PLACED_ORDER", "1"),
     ("VICTORY_PLACED_AHEAD", "1"),
+    // sureVI: title buffers in write-combined memory get one copy, in card memory the CPU maps
+    // (a resizable BAR; where the device has none they keep two sides): no CPU side, nothing
+    // sent, no hashes or compare. On the driven route, 3,393 of them: two-sided copies 3,700 ->
+    // 281, fetched 13 -> 1.2 MB a frame, copying back 13-17 -> 8 ms (docs/measurements.md).
+    ("VICTORY_WC_BAR", "1"),
     ("VICTORY_CARD_AWAKE", "1"),
     ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
     ("VICTORY_INDIRECT_WINDOW", "1"),

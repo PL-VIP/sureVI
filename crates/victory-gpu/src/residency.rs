@@ -55,12 +55,59 @@ pub fn start_commit_watch() {
                     continue;
                 }
                 if let Some(status) = memory_status() {
-                    AVAILABLE_COMMIT.store(status.ullAvailPageFile, Ordering::Relaxed);
-                    release_reserve(status.ullAvailPageFile, true);
+                    let available = status.ullAvailPageFile;
+                    AVAILABLE_COMMIT.store(available, Ordering::Relaxed);
+                    drop_idle_lists_if_short(available);
+                    release_reserve(available, true);
                 }
             }
         });
     });
+}
+
+/// sureVI: whether the commit is short (the reserve mostly given back and
+/// less than [`LISTS_FLOOR`] left): the host list pool stays small meanwhile.
+static SHORT: AtomicBool = AtomicBool::new(false);
+
+/// sureVI: see [`SHORT`].
+pub(crate) fn commit_short() -> bool {
+    SHORT.load(Ordering::Relaxed)
+}
+
+/// sureVI: commit left under which the watch destroys the idle host lists
+/// first (`crate::list::drop_idle_lists`), a little above [`RESERVE_FLOOR`]
+/// so that they go before the reserve does.
+const LISTS_FLOOR: u64 = 4 * GIB;
+
+/// sureVI: [`start_commit_watch`]'s first step when the commit runs short:
+/// the idle host lists go, at most once every 2 s. A crash on skipping the
+/// second prison cutscene (2026-11-29, the user's run) was `E_OUTOFMEMORY`
+/// when host lists were reset, with the reserve already given back.
+fn drop_idle_lists_if_short(available: u64) {
+    static NEXT_MS: AtomicU64 = AtomicU64::new(0);
+    // The reserve counts as left: it holds the commit low on purpose, and with
+    // `available` alone the lists went every 2 s for whole runs (253 times in
+    // ten minutes) and were made anew each time. So they go once the reserve is
+    // mostly given back and the commit is still short.
+    let held = RESERVE.try_lock().map_or(u64::MAX / 2, |r| (r.len() * PIECE) as u64);
+    let left = available.saturating_add(held);
+    // Short until 1 GB above the line again (the pool stays small meanwhile).
+    if left >= LISTS_FLOOR + GIB {
+        SHORT.store(false, Ordering::Relaxed);
+    }
+    if left >= LISTS_FLOOR {
+        return;
+    }
+    SHORT.store(true, Ordering::Relaxed);
+    let now = crate::host::coarse_ms();
+    if now < NEXT_MS.load(Ordering::Relaxed) {
+        return;
+    }
+    NEXT_MS.store(now.saturating_add(2_000), Ordering::Relaxed);
+    let n = crate::list::drop_idle_lists();
+    if n > 0 {
+        tracing::warn!(lists = n, available_commit_mib = available >> 20, "sureVI: commit short: idle host lists destroyed");
+    }
 }
 
 /// sureVI: has Windows grow a system-managed page file before the title

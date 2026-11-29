@@ -3,7 +3,46 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
-## 2026-11-29: a table's descriptor copies in one call (switch, off by default)
+## 2026-11-29: write-combined title buffers live in card memory the CPU writes (on by default)
+
+`apps/victory/src/play.rs` (`SETTINGS`: `VICTORY_WC_BAR=1`), the base's `wc_bar` in `crates/victory-gpu/src/shadow.rs`.
+
+The cost of this port is the traffic between the title's memory in the PC and copies of it on the card: every frame
+the CPU copies what the title changed into a host copy in RAM, that goes up to the card's copy, shaders' writes are
+hashed and compared there and the pieces that differ come back and are merged into title memory. The laptop's
+RTX 3060 has a resizable BAR (`nvidia-smi`: BAR1 8,192 MiB, the whole 6 GB visible to the CPU) and the device offers
+D3D12's GPU upload heaps (logged "card memory the CPU maps supported=true"). The base's `VICTORY_WC_BAR` uses them for
+title buffers in write-combined memory (what the title's CPU writes and does not read back): one buffer in card
+memory that the CPU maps, refreshes write into it directly, shaders read and write it there, and there is no RAM
+side, no send, no hashes or compare, and nothing fetched (shader writes there stay on the card, as
+`VICTORY_WC_NO_BACK`, on already, did for those buffers). It takes the room the two-sided copies took on the card.
+
+Driven gameplay route: 3,393 buffers made so; two-sided copies 281 (about 3,700 before); fetched from the card
+1.2 MB a frame (13 MB), compare passes 33-55 (about 350), copying back 8 ms (13-17), memory the card shares with the PC
+5.9 GB (7.1-7.5), 13.1 fps mean at 2,288 draws. On in the launcher now; a device without upload heaps keeps the two
+sides. To be watched on screen like every change of what shaders see.
+
+## 2026-11-29: idle host lists destroyed when the commit runs short (on by default)
+
+`crates/victory-gpu/src/list.rs` (`drop_idle_lists`), `crates/victory-gpu/src/residency.rs` (`drop_idle_lists_if_short`).
+
+The user's own run crashed on skipping the second prison cutscene (the talk before leaving the prison): four
+"a host command list did not reset (E_OUTOFMEMORY)", the commit gone with the reserve already given back. Where the
+engine's private memory is (memory census of the driven runs, at their peak): 6-7 GB write-combined host copies of
+title memory, 4-6.5 GB in regions of 1-16 MB growing during play, 2 GB of 16-256 MB, 2.6 GB of 256 MB and more; the
+diagnostics line says "private bytes grew 5021 MB while lists were made" for 2,268 host lists made, 1,155 alive.
+Each host list keeps the driver memory its largest recording needed, and up to 256 are kept idle on 16 GB PCs.
+
+The commit watch now destroys every idle host list, with its command allocators, when the commit left and the
+reserve still held together fall under 4 GB (at most every 2 s, logged): once the reserve is mostly given back and
+the commit is still short. (A first cut that looked at the commit left alone fired every 2 s for whole runs, since
+the reserve holds the commit low on purpose, and the lists were made anew each time.) Where the commit stays short
+for a whole run (the reserve given back, under 4 GB left: so on the driven route), the drop also ran every 2 s; so
+now the newest 32 idle lists stay, and the pool holds at most 32 until the commit is 1 GB above the line again
+(`crate::residency::commit_short`). A load that needs lists again makes them
+anew (the CPU cost the pool saves, for the frames of a load only). List unit tests pass.
+
+## 2026-11-29: a table's descriptor copies in one call (on by default)
 
 `crates/victory-gpu/src/descriptor/host.rs` (`HostHeap::copy_listed`, `flush_listed`, `batch_descriptors`),
 `crates/victory-gpu/src/draw.rs` (`FlushListed` in the making of a table's dynamic slots).
@@ -19,8 +58,9 @@ the order of writes is the same. `VICTORY_BATCH_DESCRIPTORS=1` turns it on. Desc
 
 Status: a release run with it on went the whole driven route (13.0 fps mean at 3,497 draws, against 10.9-11.2 at a
 like load). The diagnostics run after it lost the device ~116 s after the start, at the load behind the skipped
-cutscene (0x887A0004, "device removed after 10 submissions sent ahead"). A device loss was seen once before in an
-unrelated experiment, and wrong descriptors could also cause one; until that is told apart it stays **off**.
+cutscene (0x887A0004, "device removed after 10 submissions sent ahead"). Four more release runs with it on went the
+whole route without one, and paired with a run without it on the same build: 11.2 fps against 8.6 (2,814 and
+3,124 draws). On by default since; `VICTORY_BATCH_DESCRIPTORS=0` copies one by one.
 
 ## 2026-11-29: the window shows warnings and errors only when there is a log file
 

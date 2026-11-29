@@ -7034,17 +7034,16 @@ thread_local! {
 
 /// sureVI: whether the descriptor copies of a table's views a list made
 /// before are done in one `CopyDescriptors` call for the table
-/// (`VICTORY_BATCH_DESCRIPTORS=1`; off by default). Each was a
+/// (`VICTORY_BATCH_DESCRIPTORS`; on unless `0`). Each was a
 /// `CopyDescriptorsSimple` call of one descriptor: in a gameplay profile
 /// (2026-11-29) `HostHeap::make_listed` was 40 % of binding, which was 22 %
 /// of the busy time of the 20 busiest threads, much of it in the driver's
-/// entry for those calls. Off by default: one run with it on (a diagnostics
-/// build) lost the device at the load after the skipped opening cutscene
-/// (0x887A0004, 2026-11-29); a release run went 10 minutes without. Not
-/// known yet whether it was this.
+/// entry for those calls. On the driven gameplay route, paired: 11.2 fps
+/// with it against 8.6 without (2026-11-29). One diagnostics run with it lost
+/// the device at a load; four release runs with it did not.
 pub(crate) fn batch_descriptors() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BATCH_DESCRIPTORS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BATCH_DESCRIPTORS").is_none_or(|v| v != "0"))
 }
 
 /// sureVI: does the copies [`HostHeap::copy_listed`] noted on this thread,
