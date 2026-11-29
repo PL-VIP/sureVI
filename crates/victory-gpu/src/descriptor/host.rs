@@ -3545,6 +3545,8 @@ impl HostHeap {
             }
             let views = views.as_mut()?;
             if views.recording != recording {
+                // (Copies still noted read slots about to be made anew.)
+                flush_listed();
                 views.recording = recording;
                 views.made.clear();
             }
@@ -3568,9 +3570,9 @@ impl HostHeap {
                 views.made.insert(words, ListView { view, at, twin, stride_word, kept, listed });
             }
             let made = &views.made[&words];
-            self.copy_from(index, views.slot(made.at));
+            self.copy_listed(index, views.slot(made.at));
             if made.twin && twins {
-                self.copy_from(self.raw + index, views.slot(made.at + 1));
+                self.copy_listed(self.raw + index, views.slot(made.at + 1));
                 self.twins[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
                 self.clear_twin(index);
@@ -3579,6 +3581,23 @@ impl HostHeap {
             self.keep(index, made.kept.clone());
             Some(made.listed)
         })
+    }
+
+    /// sureVI: [`HostHeap::copy_from`] for [`HostHeap::make_listed`]: with
+    /// [`batch_descriptors`] on, noted and done by [`flush_listed`] in one
+    /// `CopyDescriptors` call for a whole table instead of one call a slot.
+    /// The slots are the table's dynamic ones, the list's alone, and the card
+    /// reads them only once the list is submitted.
+    fn copy_listed(&self, to: u32, from: D3D12_CPU_DESCRIPTOR_HANDLE) {
+        if !batch_descriptors() {
+            return self.copy_from(to, from);
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(written) = self.written.get(to as usize) {
+            written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
+        }
+        let to = self.cpu(to);
+        LISTED_COPIES.with(|c| c.borrow_mut().push((to, from)));
     }
 
     /// As [`HostHeap::copy_to`], from the slot `from`, which the card does not
@@ -7007,6 +7026,53 @@ impl ListViews {
 
 thread_local! {
     static LIST_VIEWS: std::cell::RefCell<Option<ListViews>> = const { std::cell::RefCell::new(None) };
+    /// sureVI: descriptor copies [`HostHeap::copy_listed`] noted and
+    /// [`flush_listed`] has not done yet: destination, source.
+    static LISTED_COPIES: std::cell::RefCell<Vec<(D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// sureVI: whether the descriptor copies of a table's views a list made
+/// before are done in one `CopyDescriptors` call for the table
+/// (`VICTORY_BATCH_DESCRIPTORS=1`; off by default). Each was a
+/// `CopyDescriptorsSimple` call of one descriptor: in a gameplay profile
+/// (2026-11-29) `HostHeap::make_listed` was 40 % of binding, which was 22 %
+/// of the busy time of the 20 busiest threads, much of it in the driver's
+/// entry for those calls. Off by default: one run with it on (a diagnostics
+/// build) lost the device at the load after the skipped opening cutscene
+/// (0x887A0004, 2026-11-29); a release run went 10 minutes without. Not
+/// known yet whether it was this.
+pub(crate) fn batch_descriptors() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BATCH_DESCRIPTORS").is_some_and(|v| v == "1"))
+}
+
+/// sureVI: does the copies [`HostHeap::copy_listed`] noted on this thread,
+/// in one call. Called after each table's slots are made, and before this
+/// thread's own descriptors of a recording are made anew.
+pub(crate) fn flush_listed() {
+    LISTED_COPIES.with(|c| {
+        let mut copies = c.borrow_mut();
+        if copies.is_empty() {
+            return;
+        }
+        if let Some(host) = host() {
+            let (to, from): (Vec<_>, Vec<_>) = copies.iter().copied().unzip();
+            // SAFETY: slots of our heaps and of this thread's heap; every range is one descriptor.
+            unsafe {
+                host.device.CopyDescriptors(
+                    to.len() as u32,
+                    to.as_ptr(),
+                    None,
+                    from.len() as u32,
+                    from.as_ptr(),
+                    None,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                );
+            }
+        }
+        copies.clear();
+    });
 }
 
 /// The view the record `words` names, as this thread made it for `recording`.

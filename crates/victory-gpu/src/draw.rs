@@ -4661,6 +4661,8 @@ impl State {
                 self.recording = NEXT.fetch_add(1, Ordering::Relaxed);
             }
             let recording = self.recording;
+            // sureVI: the copies of views made before are done together after the loop.
+            let _flush = FlushListed;
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -5636,6 +5638,17 @@ struct FreshTable {
 /// through again at every draw).
 fn ready_once() -> bool {
     crate::toggled!("VICTORY_READY_ONCE")
+}
+
+/// sureVI: does the descriptor copies a table's slots noted
+/// (`crate::descriptor::host::flush_listed`) when it goes, whichever way the
+/// table's making ends.
+struct FlushListed;
+
+impl Drop for FlushListed {
+    fn drop(&mut self) {
+        crate::descriptor::host::flush_listed();
+    }
 }
 
 /// A hash of records' words: 64 bits, two multiplications a record. (The

@@ -3,6 +3,25 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: a table's descriptor copies in one call (switch, off by default)
+
+`crates/victory-gpu/src/descriptor/host.rs` (`HostHeap::copy_listed`, `flush_listed`, `batch_descriptors`),
+`crates/victory-gpu/src/draw.rs` (`FlushListed` in the making of a table's dynamic slots).
+
+After the flight waits went, the submitting thread stood idle a third of the time and the next wall was our
+translation of the title's lists: in an all-thread gameplay profile, binding (`draw::State::bind`) was 22 % of the
+busy samples of the 20 busiest threads, and 40 % of binding was `HostHeap::make_listed`, which copies a view the list
+made before into a table's dynamic slot with one `CopyDescriptorsSimple` call per slot (and one more for its raw
+twin), much of it in NVIDIA's driver entry. Those copies are now noted and done in one `CopyDescriptors` call when
+the table's slots are made (and before this thread's own descriptors are made anew for another recording, since
+they are the copies' sources). The slots are the list's alone and the card reads them only after the submission, so
+the order of writes is the same. `VICTORY_BATCH_DESCRIPTORS=1` turns it on. Descriptor unit tests pass.
+
+Status: a release run with it on went the whole driven route (13.0 fps mean at 3,497 draws, against 10.9-11.2 at a
+like load). The diagnostics run after it lost the device ~116 s after the start, at the load behind the skipped
+cutscene (0x887A0004, "device removed after 10 submissions sent ahead"). A device loss was seen once before in an
+unrelated experiment, and wrong descriptors could also cause one; until that is told apart it stays **off**.
+
 ## 2026-11-29: the window shows warnings and errors only when there is a log file
 
 `crates/victory-core/src/logging.rs`, `apps/victory/src/play.rs` (`KEPT`: `VICTORY_LOG_CONSOLE`).
