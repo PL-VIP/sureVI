@@ -3,6 +3,15 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: the window shows warnings and errors only when there is a log file
+
+`crates/victory-core/src/logging.rs`, `apps/victory/src/play.rs` (`KEPT`: `VICTORY_LOG_CONSOLE`).
+
+Every log line was written twice: to the log file and, with colours and synchronously, to the window. In the gameplay
+CPU profile the window's copy took 4 % of the submitting thread (it logs dozens of lines a second), and a console
+window is slower than the file. With a log file (as `victory play` always names one) the window now gets warnings and
+errors only; the file keeps everything. `VICTORY_LOG_CONSOLE=info` (or another level) brings the window's lines back.
+
 ## 2026-11-29: constant fills no longer hold the submitting thread (on by default)
 
 `crates/victory-gpu/src/host/card_steps.rs` (`placed_read_on_cpu`, `placed_ahead`, `PLACED_READERS`),
@@ -17,11 +26,14 @@ submission for a copy at its place in one of its lists (`BEHIND_PLACED`). The ba
 the copy's destination. The new counter (frame line "refused for what reads a copy at its place's destination") showed
 that step to be a fill **ahead** of the copy in the submission. Such a step is to read the bytes as they were before
 the copy, and title memory holds those as long as no flight writes the destination: `VICTORY_PLACED_AHEAD=1` lets it
-be then (a reader ahead of a copy whose destination flights write still refuses).
+be then. A fill ahead of the copy that is done on the card anyway (asked for, its memory can be given bytes there)
+is let be even where flights write the destination: on the card it runs in front of all the lists and behind the
+flights, after what they write and before the copy, which is what a step ahead of the copy is to read. (Those had
+stayed: 0.07-0.14 a frame, each a wait of about 65 ms for every flight.)
 
 Measured on the driven gameplay route: the wait for flights 5.0 ms a frame (19-46 ms before; title memory read 4.3 ms
-against 19-41), the submitting thread's time in submissions 57 ms (75-100), refusals 0.11 a frame, all of them
-readers ahead of a destination flights write. All three are launcher defaults now. Status: the unit tests of
+against 19-41), the submitting thread's time in submissions 57 ms (75-100); with the fills on the card ahead of the
+copy let be too, the wait is 0.0 ms (median) and no submission is refused. All three are launcher defaults now. Status: the unit tests of
 `card_steps` pass; confirmation run with the defaults in `docs/measurements.md`; to be watched on screen (skin drawn
 as noise was this code's failure once, runs d1/rel2b of 2026-11-27).
 

@@ -6,9 +6,11 @@
 //! logs info and above whatever the filter asks for.
 //!
 //! `VICTORY_LOG_FILE=<path>`: every line is added to that file too, without
-//! colours (`victory play` names one for each start).
+//! colours (`victory play` names one for each start); the window then shows
+//! warnings and errors only (`VICTORY_LOG_CONSOLE=info` shows all again).
 
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::Layer;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -53,13 +55,26 @@ pub fn init(default_level: &str) {
                 .with_ansi(false)
                 .with_writer(std::sync::Mutex::new(file))
         });
+    // sureVI: with a log file, the window gets warnings and errors only (`VICTORY_LOG_CONSOLE`
+    // names another level, e.g. `info`): every line was written twice, the window's copy with
+    // colours and synchronously, and that copy took 4 % of the submitting thread in a gameplay
+    // profile (2026-11-29), more where the window is a console.
+    let console_level = if file.is_some() {
+        std::env::var("VICTORY_LOG_CONSOLE")
+            .ok()
+            .and_then(|v| v.trim().parse::<LevelFilter>().ok())
+            .unwrap_or(LevelFilter::WARN)
+    } else {
+        LevelFilter::TRACE
+    };
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
-                .with_writer(std::io::stderr),
+                .with_writer(std::io::stderr)
+                .with_filter(console_level),
         )
         .with(file)
         .try_init();

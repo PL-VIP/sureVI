@@ -202,7 +202,10 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
         let to = (dst, dst + len);
         // sureVI: a step ahead of the copy (by place in the submission) wants the bytes there
         // before it, which title memory holds as long as no flight writes them
-        // (`placed_ahead`).
+        // (`placed_ahead`). A fill ahead of it that is done on the card (asked for, and its
+        // memory can be given bytes there) reads them on the card, in front of all the lists
+        // and behind the flights: after what the flights write and before the copy, as it
+        // should, whether flights write the destination or not.
         let dst_written = touches(written, dst, dst + len);
         let mut left_ahead = false;
         let reader = does.iter().enumerate().find_map(|(i, r)| {
@@ -214,7 +217,8 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
                 _ => return None,
             };
             let ahead = i < p;
-            if ahead && ahead_ok && !dst_written {
+            let on_card = matches!(*r, Does::Fill { asked: true, to: true, .. });
+            if ahead && ahead_ok && (!dst_written || on_card) {
                 left_ahead = true;
                 return None;
             }
