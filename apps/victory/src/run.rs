@@ -353,6 +353,14 @@ pub fn run(
             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
         }
     }
+    // sureVI: the engine's quality overrides (VICTORY_LOD_SCALE, VICTORY_SMALL_CULL,
+    // VICTORY_LOW_SHADOWS, ...; each off without its switch), ported from VIctory-Hydra.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::engine::apply_asked(image.base(), size) };
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

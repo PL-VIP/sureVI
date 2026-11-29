@@ -3,6 +3,21 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-29: the engine's quality settings patched lower at the start (ported from VIctory-Hydra; on)
+
+`crates/victory-loader/src/engine.rs` and `patch.rs` (ported from ToLIManl/VIctory-Hydra 48f1022, GPL-3.0-or-later,
+which took them from HSgod/ps5-fpsunlocker-gta6 and verified every site against `game_scarlett_master.exe` 1.0.2.1),
+`apps/victory/src/run.rs` (applied before the title runs), `apps/victory/src/play.rs` (`SETTINGS`).
+
+Research on what runs faster elsewhere (a short video showed "55 fps on an RTX 3060 12 GB"): that is VIctory-Hydra on a
+desktop RTX 3060 12 GB with a Ryzen 5 5600X and 32 GB, about 22 fps rendered and 43-48 with FSR 3 frame generation
+2x. One of its largest gains is patching the RAGE engine's own quality settings in the title's image in memory (the
+game's files are untouched): world LOD scale, the small-object cull, the shadow atlas tier, volumetrics and
+reflections, vehicle LOD, tree quality. Hydra measured 4,069 -> 2,369 draws a frame in the world. Each patch compares
+the bytes first and is left out where they differ. All seven applied on this dump ("Done" in the window). In the
+cutscene used for A/B (fixed camera, near) it changes little (11.3 against 11.6 fps); it is for the open world and the
+shoot-outs, where the frame rate was lowest. Window pictures show no holes or missing objects.
+
 ## 2026-11-29: `VICTORY_WC_BAR` draws right now, but is slower (stays off)
 
 `crates/victory-gpu/src/shadow.rs` (`Shadow::snapshot`, `copy_changed_mapped`, `placed_copy`).

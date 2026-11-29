@@ -74,6 +74,18 @@ const SETTINGS: &[(&str, &str)] = &[
     // sent, no hashes or compare. On the driven route, 3,393 of them: two-sided copies 3,700 ->
     // 281, fetched 13 -> 1.2 MB a frame, copying back 13-17 -> 8 ms (docs/measurements.md).
     ("VICTORY_WC_BAR", "0"),
+    // sureVI: the engine's own quality settings, patched in the title's image at its start (only
+    // where the bytes are as expected; ported from VIctory-Hydra's verified RTX 3060 profile,
+    // crates/victory-loader/src/engine.rs): world LOD distance 0.35 (stock Series S 0.50), small
+    // distant objects culled sooner, 1280 px shadow atlas, low volumetrics and reflections, vehicle
+    // LOD bias 0.5, tree quality medium. Hydra measured 4,069 -> 2,369 draws a frame in the world.
+    ("VICTORY_LOD_SCALE", "0.35"),
+    ("VICTORY_SMALL_CULL", "4.5"),
+    ("VICTORY_LOW_SHADOWS", "1280"),
+    ("VICTORY_LOW_VOLUMETRIC", "1"),
+    ("VICTORY_VEHICLE_LOD_BIAS", "0.5"),
+    ("VICTORY_TREE_QUALITY", "med"),
+    ("VICTORY_VOLUMETRIC_QUALITY", "0"),
     ("VICTORY_CARD_AWAKE", "1"),
     ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
     ("VICTORY_INDIRECT_WINDOW", "1"),

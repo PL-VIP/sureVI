@@ -26,7 +26,9 @@ param(
     # (VICTORY_KEYS_FILE; lines like 'Enter', 'Enter 0.2 5', 'W 3').
     [string]$KeysFile = '',
     # Another victory.exe to run (e.g. a diagnostics build in target-dev\diag); the build step is then skipped.
-    [string]$VictoryExe = ''
+    [string]$VictoryExe = '',
+    # Launcher options in place of the default '--no-framegen-ready', e.g. '--framegen 2 --fg-type fsr'.
+    [string]$PlayExtra = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -330,7 +332,7 @@ Section 'Timed run'
 if ($haveVictory -and (Test-Path $exe) -and -not $SkipRun) {
     $logs = Join-Path $env:LOCALAPPDATA 'victory\logs'
     $runStart = Get-Date
-    $playArgs = @('play', "`"$exe`"", '--dlss', $Dlss, '--fps', '1000', '--no-framegen-ready', '--set', 'VICTORY_WARMUP_RESTART=0')
+    $playArgs = @('play', "`"$exe`"", '--dlss', $Dlss, '--fps', '1000') + $(if ($PlayExtra) { $PlayExtra -split ' ' } else { @('--no-framegen-ready') }) + @('--set', 'VICTORY_WARMUP_RESTART=0')
     if ($Console -eq 'series-s') { $playArgs += '--series-s' }
     # Without -Switches, a driven run takes them from ..\runs\switches.txt (one NAME=VALUE a line), so that an
     # experiment can be set up without a command line.

@@ -25,6 +25,11 @@
 mod console_insn;
 mod crash;
 pub mod frame_rate;
+/// sureVI: engine quality overrides (ported from VIctory-Hydra).
+#[cfg(windows)]
+pub mod engine;
+#[cfg(windows)]
+pub mod patch;
 pub mod prepare;
 pub(crate) mod publish;
 pub mod resolve;
