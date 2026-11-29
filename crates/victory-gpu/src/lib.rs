@@ -130,6 +130,17 @@ pub fn frame_phase() -> u32 {
     copystat::phase()
 }
 
+/// sureVI: the frame rate the window's caption shows last: rendered frames
+/// a second, and shown ones (more with frame generation); `None` before the
+/// first. For the Discord status.
+#[cfg(windows)]
+pub fn current_fps() -> Option<(f64, f64)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let fps = host::LAST_FPS[0].load(Relaxed) as f64 / 100.0;
+    let per = host::LAST_FPS[1].load(Relaxed).max(1) as f64;
+    (fps > 0.0).then_some((fps, fps * per))
+}
+
 /// Frames the title has begun (its frame waits that ended), for logs.
 pub fn frames_begun() -> u64 {
     frame::current()

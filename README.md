@@ -150,6 +150,19 @@ Keys are placed by position, so they are the same on every keyboard layout.
 `NAME=VALUE` per line, plus `DLSS=performance` and `FEATURES=diagnostics`). `RunTest.cmd` runs the unit tests and
 a 10-minute run. `PrepareGit.cmd` checks the repository before a commit (below).
 
+## Discord status
+
+While the game runs, sureVI can show a Discord status: "GTA VI · Series S · DLSS Performance", the frame rate (updated
+every 15 seconds), the time played and a **sureVI on GitHub** button. Discord shows a status only for an application
+registered on your account, once:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications), **New Application**, name it
+   `sureVI` (Discord shows it as "Playing sureVI").
+2. Copy its **Application ID** (General Information).
+3. Put it alone in `%LOCALAPPDATA%ictory\discord-app-id.txt`, or set `VICTORY_DISCORD_APP_ID`.
+
+Discord must be running (the desktop app). Without an id the launcher says so in one line and does nothing else.
+
 ## Laptop notes
 
 - **Optimus.** Windows may give the game the Intel GPU. Choose *High performance* for `victory.exe` under

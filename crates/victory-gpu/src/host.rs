@@ -2620,6 +2620,11 @@ fn rehash_runs() -> bool {
 /// hashed, and compare passes after the lists.
 static CARD_PASSES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// sureVI: the rendered frames a second the window's caption shows last, in
+/// hundredths (0: none yet), and the frames shown for each rendered one
+/// (frame generation; 1 without).
+pub(crate) static LAST_FPS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// Whether what shaders wrote to copies in the card's memory is merged
 /// into title memory on several threads (`VICTORY_WIDE_MERGE=1`; off by
 /// default). The pieces the card's compare found differing come down in
@@ -10232,6 +10237,9 @@ impl Meter {
             buffer.truncate(n.max(0) as usize);
             self.caption = Some(buffer);
         }
+        // sureVI: the rates the caption shows, for the Discord status (`crate::current_fps`).
+        LAST_FPS[0].store((fps * 100.0) as u64, Ordering::Relaxed);
+        LAST_FPS[1].store(u64::from(crate::streamline::shown_per_frame()), Ordering::Relaxed);
         let Some(caption) = &self.caption else { return };
         // With frame generation showing more frames than are rendered, both rates.
         let text = match crate::streamline::shown_per_frame() {

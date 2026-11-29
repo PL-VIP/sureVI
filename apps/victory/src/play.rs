@@ -153,6 +153,7 @@ const KEPT: &[&str] = &[
     "VICTORY_FIDELITYFX_DIR",
     "VICTORY_LOG",
     "VICTORY_LOG_CONSOLE",
+    "VICTORY_DISCORD_APP_ID",
 ];
 
 const FG_TYPES: [&str; 3] = ["auto", "dlss", "fsr"];
