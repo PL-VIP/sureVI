@@ -138,6 +138,18 @@ The plan from here, in order:
    refresh hand-out (18 %) and the write watch (6 %).
    Measuring: the driven route's fps spreads ±15 % run to run with what is in view, so a change is judged by the
    counter it aims at, and by fps only over several runs.
+   *Done 2026-11-29:* the constant-fill waits are gone (`VICTORY_PLACED_*` defaults, `CHANGES.md`): waiting for
+   flights 0.0-0.1 ms a frame, the submitting thread 43-51 ms in submissions (75-100 before). The skip crash is
+   fixed (commit watch), MFG Unlocker no longer loads without frame generation, and the window no longer gets every
+   log line.
+   *The next wall (all-thread profile, `runs\profile-3.txt`, diagnostics build):* the submitting thread now stands
+   idle a third of the time, waiting for the title's submissions. A frame is about 26 ms from the present to the
+   first submission, then the submissions, then 23-33 ms from the last submission to the present; resetting lists
+   takes 21 ms a frame. Of the busy samples of the 20 busiest threads, 47 % are the title's own code, 30 % our
+   translation of its lists (`thin::Recording::run`): binding (`draw::State::bind`) 22 %, indirect executions 14 %,
+   descriptor tables made per list (`HostHeap::make_listed`) 9 %; NVIDIA's driver 10 %; audio (Opus in the APU)
+   2 %. Next: cut the binding work per draw (what is bound again unchanged) and the list resets, measured by the
+   frame account line.
 4. **The second queue** (`VICTORY_ASYNC_QUEUE=plan` exists as a plan): the title's compute work beside its drawing,
    once 2 and 3 are measured.
 
