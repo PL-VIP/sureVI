@@ -384,9 +384,12 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             set("VICTORY_FRAMEGEN", "1");
             set("VICTORY_FRAMEGEN_X", &x.to_string());
             // Frame generation takes 1.5 to 2 GB of the card's memory, which the layer
-            // otherwise fills with textures: on from the start it is left a fifth of the
-            // budget; ready but off, a little less is held back.
-            set("VICTORY_TEXTURE_ROOM_PERCENT", if framegen { "80" } else { "86" });
+            // otherwise fills with textures: a little is held back for it.
+            // sureVI: 86 with it on too, not 80. Its resources are made with the swap chain,
+            // before the world, so the use the line is weighed against holds them already:
+            // 80 counted them twice, and on a 6 GB card the queue stood over its line for a
+            // whole session (2026-11-29: "no room, new textures wait", characters black).
+            set("VICTORY_TEXTURE_ROOM_PERCENT", "86");
         }
     }
     // AMD FSR 3 frame generation, made ready as DLSS frame generation is: auto, the layer uses
@@ -404,7 +407,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         let x = *framegen_x.get_or_insert(if framegen { times } else { 0 });
         set("VICTORY_FRAMEGEN_X", &x.to_string());
         if !s.contains_key("VICTORY_TEXTURE_ROOM_PERCENT") {
-            s.insert("VICTORY_TEXTURE_ROOM_PERCENT".to_owned(), if framegen { "80" } else { "86" }.to_owned());
+            s.insert("VICTORY_TEXTURE_ROOM_PERCENT".to_owned(), "86".to_owned());
         }
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
@@ -461,7 +464,13 @@ fn log_file(logs: &Path) -> Result<PathBuf> {
         // "surevi-play-", so they go first.)
         .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(LOG_PREFIX) || n.to_string_lossy().starts_with("victory-nvidia-play-") || n.to_string_lossy().starts_with("play-")))
         .collect();
-    old.sort();
+    // sureVI: the older names first, then ours by name (by time): "surevi-" sorts before
+    // "victory-nvidia-", and a plain sort let go of the newest logs of ours while the old ones
+    // stayed (the player's 25-minute log of 2026-11-29 was gone by the next start).
+    old.sort_by_key(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        (name.starts_with(LOG_PREFIX), name)
+    });
     for gone in old.iter().rev().skip(9) {
         let _ = std::fs::remove_file(gone);
     }
@@ -1202,7 +1211,7 @@ mod tests {
         // the Series S profile has no picture size of its own
         assert_eq!(get("VICTORY_NATIVE_1440P"), None);
         assert_eq!((get("VICTORY_DLSS_MODE"), get("VICTORY_FRAMEGEN_X")), (Some("performance"), Some("6")));
-        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("80"));
+        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("86"));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("16667"));
         // a switch with a value is set, an empty one unset; the menu's own choices are not switches
         assert_eq!((get("VICTORY_AMBIENT"), get("VICTORY_EARLY_DEPTH")), (Some("0.5"), None));

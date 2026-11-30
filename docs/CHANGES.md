@@ -3,6 +3,30 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: the card's room for textures no longer counts frame generation twice; eviction follows the line
+
+`apps/victory/src/play.rs` (`VICTORY_TEXTURE_ROOM_PERCENT` 86 with frame generation too, not 80; log pruning),
+`crates/victory-gpu/src/resource.rs` (`slot_evict_settings`, `slot_lines`, `slot_plan_bytes`),
+`crates/victory-gpu/src/host.rs` (the "sureVI memory" line counts copies let go and evicted).
+
+The user's 25 minutes of mission 1 with FSR 3 frame generation: missing textures all along, characters black at the
+cuts of cutscenes, drops. The log: "no room, new textures wait" from the third minute to the end, 4.3-4.5 GB weighed
+against a line of 4.0-4.1 GB. With frame generation the launcher set the line to 80 % of the budget to leave its
+memory free, but frame generation's resources are made with the swap chain, before the world, so the use the line is
+weighed against holds them already: they were counted twice. Over the line, the sweep lets go of copies idle 1.5 s
+(a character out of shot for a cut), and slot eviction worked on fixed lines of 85 and 75 % of the card's raw use,
+which never falls when copies go (their texture blocks stay): it stood "on" the whole time. Now the line is 86 % with
+or without frame generation, and without `VICTORY_SLOT_EVICT_PERCENT` eviction weighs the card as the queue does
+(less the free part of the blocks) and starts 3 % of the budget over the queue's line, down to 5 % under it.
+
+Driven run with frame generation on, same route, 430 s: "no room" in 8 of 80 lines against 70 of 79 (old lines forced
+with `VICTORY_TEXTURE_ROOM_PERCENT=80`, `VICTORY_SLOT_EVICT_PERCENT=85`), slot-seconds due 374,735 against 541,790,
+fps mean 13.08 against 12.32; shots of the cuts without black objects.
+
+Also: the launcher keeps its ten newest logs, but sorted by name "surevi-play-" came before the older
+"victory-nvidia-play-" logs, so each start deleted the newest of ours (the user's session log was gone by the next
+start, and a driven run's before it was copied). The older names now go first.
+
 ## 2026-11-29: the texture pass's time per frame grows with the frame (on)
 
 `crates/victory-gpu/src/draw.rs` (`texspk_share`, `frame_pass_cap`), `host.rs` (the pass line counts the runs whose

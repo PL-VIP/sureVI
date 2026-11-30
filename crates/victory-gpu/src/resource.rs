@@ -2516,23 +2516,41 @@ const PROTECT_MS: u64 = 60_000;
 /// until the card is under `VICTORY_SLOT_EVICT_LOW_PERCENT` (the high one
 /// less 10, 40 to the high one less 1). The high one, the low one and the
 /// cap in bytes.
+///
+/// sureVI: without `VICTORY_SLOT_EVICT_PERCENT` the two lines follow the
+/// texture queue's ([`room_line`]) and weigh the card as [`room`] does,
+/// less the free part of the texture blocks ([`slot_lines`]); the high
+/// one is `None` then. With the fixed 85 and 75 % of the raw use, a 6 GB
+/// card stood over both for a whole session: blocks are kept when copies
+/// in them go, so the raw use never fell, and copies idle 1.5 s were let
+/// go again and again, while the queue's line (80 % with frame generation)
+/// let no new ones be made (2026-11-29, 25 minutes of mission 1: "no room,
+/// new textures wait" from the third minute on, characters black at the
+/// cuts of cutscenes).
 #[cfg(windows)]
-fn slot_evict_settings() -> Option<(u64, u64, u64)> {
-    static S: std::sync::OnceLock<Option<(u64, u64, u64)>> = std::sync::OnceLock::new();
+fn slot_evict_settings() -> Option<(Option<u64>, u64, u64)> {
+    static S: std::sync::OnceLock<Option<(Option<u64>, u64, u64)>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
         let num = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
         (std::env::var("VICTORY_SLOT_EVICT").is_ok_and(|v| v == "1")).then(|| {
-            let high = num("VICTORY_SLOT_EVICT_PERCENT").unwrap_or(85).clamp(50, 97);
-            let low = num("VICTORY_SLOT_EVICT_LOW_PERCENT").unwrap_or(high.saturating_sub(10)).clamp(40, high - 1);
+            let high = num("VICTORY_SLOT_EVICT_PERCENT").map(|h| h.clamp(50, 97));
+            let low = high.map_or(0, |high| {
+                num("VICTORY_SLOT_EVICT_LOW_PERCENT").unwrap_or(high.saturating_sub(10)).clamp(40, high - 1)
+            });
             (high, low, num("VICTORY_SLOT_EVICT_MB").unwrap_or(256).clamp(16, 2048) << 20)
         })
     })
 }
 
-/// How many bytes over `percent` of `budget` the card's `used` is.
+/// [`slot_evict`]'s two lines in bytes when they follow the texture
+/// queue's `line` (of a card's `budget`): eviction starts 3 % of the budget
+/// over it, where the queue has long stopped making copies and the sweep
+/// ([`crate::host::vram_keep_below`]) has not kept the card under it, and
+/// goes down to 5 % under it, where the sweep stops too.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn excess(budget: u64, used: u64, percent: u64) -> u64 {
-    used.saturating_sub(budget / 100 * percent)
+fn slot_lines(budget: u64, line: u64) -> (u64, u64) {
+    let step = budget / 100;
+    (line + 3 * step, line.saturating_sub(5 * step))
 }
 
 /// What a [`slot_evict`] pass does, with the card's `used` bytes of
@@ -2543,10 +2561,16 @@ fn excess(budget: u64, used: u64, percent: u64) -> u64 {
 /// not sit on one line, freeing and making copies again every second.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn slot_plan(evicting: bool, budget: u64, used: u64, high: u64, low: u64, cap: u64) -> (bool, u64) {
-    if !evicting && used <= budget / 100 * high {
+    slot_plan_bytes(evicting, used, budget / 100 * high, budget / 100 * low, cap)
+}
+
+/// [`slot_plan`] with its lines in bytes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn slot_plan_bytes(evicting: bool, used: u64, high: u64, low: u64, cap: u64) -> (bool, u64) {
+    if !evicting && used <= high {
         return (false, 0);
     }
-    match excess(budget, used, low) {
+    match used.saturating_sub(low) {
         0 => (false, 0),
         need => (true, need.min(cap)),
     }
@@ -2625,7 +2649,18 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64) {
         frame_at(&ring, now_ms.saturating_sub(idle_ms))
     };
     static EVICTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let (on, need) = slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap);
+    let (on, need) = match high {
+        Some(high) => slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap),
+        None => {
+            // As `room` weighs the card: less the free part of the texture
+            // blocks, plus what is kept for buffer copies and targets.
+            let weighed = used.saturating_sub(crate::pool::texture_room())
+                + crate::shadow::card_room_kept()
+                + targets_room_kept();
+            let (high, low) = slot_lines(budget, room_line(budget));
+            slot_plan_bytes(EVICTING.load(Relaxed), weighed, high, low, cap)
+        }
+    };
     EVICTING.store(on, Relaxed);
     SLOT_STATE[0].store(u64::from(on), Relaxed);
     if need == 0 {
@@ -3928,6 +3963,17 @@ mod tests {
         // Under the low line: off, and it stays off until the high one again.
         assert_eq!(slot_plan(true, budget, 750, high, low, cap), (false, 0));
         assert_eq!(slot_plan(false, budget, 840, high, low, cap), (false, 0));
+    }
+
+    #[test]
+    fn slot_lines_follow_the_texture_line() {
+        // A 5,000 MB budget, the queue's line at 4,300 MB: from 4,450 down to 4,050.
+        let (high, low) = super::slot_lines(5000, 4300);
+        assert_eq!((high, low), (4450, 4050));
+        assert_eq!(super::slot_plan_bytes(false, 4400, high, low, 1000), (false, 0));
+        assert_eq!(super::slot_plan_bytes(false, 4500, high, low, 1000), (true, 450));
+        assert_eq!(super::slot_plan_bytes(true, 4100, high, low, 1000), (true, 50));
+        assert_eq!(super::slot_plan_bytes(true, 4000, high, low, 1000), (false, 0));
     }
 
     #[test]

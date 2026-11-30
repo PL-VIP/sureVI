@@ -780,7 +780,9 @@ fn sure_vi_memory_line() {
     tracing::info!(
         "sureVI memory: host lists alive {} ({} never reset), made {}, preludes made {}, preludes alive {}; \
          list scratch {} chunks {} MB, of them spare {} ({} MB), reused so far {}; other list uploads {} ({} MB); \
-         staging blocks {} ({} MB); texture blocks {} ({} MB on the card)",
+         staging blocks {} ({} MB); texture blocks {} ({} MB on the card); since the start: host copies of textures \
+         let go {} ({} MB), of them by slot eviction {} ({} MB; slots put back {}, made again {}, of them within \
+         the fast-back time {})",
         alive[0],
         lists[3],
         lists[0],
@@ -796,7 +798,14 @@ fn sure_vi_memory_line() {
         staging_blocks,
         staging_blocks * 64,
         texture_blocks,
-        texture_blocks * 64
+        texture_blocks * 64,
+        crate::resource::KINDS[2].load(Ordering::Relaxed),
+        crate::resource::KINDS[3].load(Ordering::Relaxed) >> 20,
+        crate::resource::SLOT_EVICT[0].load(Ordering::Relaxed),
+        crate::resource::SLOT_EVICT[1].load(Ordering::Relaxed) >> 20,
+        crate::resource::SLOT_EVICT[2].load(Ordering::Relaxed),
+        crate::resource::SLOT_EVICT[3].load(Ordering::Relaxed),
+        crate::resource::SLOT_EVICT[4].load(Ordering::Relaxed)
     );
 }
 
