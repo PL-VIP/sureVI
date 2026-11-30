@@ -3,6 +3,16 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: the water's local-light volumetrics left out (as VIctory-Midrange)
+
+`apps/victory/src/play.rs` (`VICTORY_LEAVE_OUT` adds 6f225b641c5b0708, `CS_TransmissionVolumetrics_Tiled_LocalLights`).
+
+The dark rectangles on the water ahead of the boat sit around the boat's light: the tiles this program shades. As
+sh4rron/VIctory-Midrange 5722e72 measured, it takes 6.3 ms of a 72 ms outdoor frame and leaving it out shows no loss
+elsewhere. The boat shots of the driven route show the water even around the boat; fps 13.75 / 13.78 in two runs with
+it out against 13.49 / 13.70 without. Also tried, from Xyqc/XyVI 7db5188: `EnqueueMakeResident` in place of a
+synchronous `MakeResident` (13.75 against 13.78 fps, the waits for residency 44.7 s against 36.2 s a run): not taken.
+
 ## 2026-11-30: textures made in free pieces of the blocks on a full card (from XyVI / cool_fox #166; on)
 
 `crates/victory-gpu/src/pool.rs` (`only_free_pieces`, `fits_free`; blocks in use cut before empty ones),

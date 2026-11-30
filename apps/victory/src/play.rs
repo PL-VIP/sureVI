@@ -151,7 +151,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // Pixel programs keep the console's early depth test
     ("VICTORY_EARLY_DEPTH", "1"),
     // Left out: the decal heap's defragmentation and the heat-haze pass
-    ("VICTORY_LEAVE_OUT", "02384a60fda6f2d0,731a39171b568298"),
+    // sureVI: and the water's local-light volumetrics (CS_TransmissionVolumetrics_Tiled_LocalLights,
+    // 6f225b641c5b0708), as sh4rron/VIctory-Midrange 5722e72 does: 6.3 ms of a 72 ms outdoor frame there,
+    // and the dark rectangles in the water around the boat's light here
+    ("VICTORY_LEAVE_OUT", "02384a60fda6f2d0,731a39171b568298,6f225b641c5b0708"),
     // Pipelines the title makes are written down, for `victory warm`
     ("VICTORY_PIPELINE_BOOK", "1"),
     // Memory stack (skornuta): texture slots left unused are given back, old command allocators
