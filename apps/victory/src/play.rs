@@ -86,6 +86,17 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_VEHICLE_LOD_BIAS", "0.5"),
     ("VICTORY_TREE_QUALITY", "med"),
     ("VICTORY_VOLUMETRIC_QUALITY", "0"),
+    // sureVI: the rest of the engine's verified quality patches: no tree tessellation, no grass shadows,
+    // no alpha-tinted or particle shadows, low tessellation and deep surface (mission 1, FG on: 13.57
+    // against 13.08 fps, pictures alike)
+    ("VICTORY_TREE_TESS", "0"),
+    ("VICTORY_GRASS_SHADOWS", "0"),
+    ("VICTORY_SHADOW_EXTRAS", "0"),
+    ("VICTORY_TESS_LOW", "1"),
+    // sureVI: pipelines with static samplers kept in the pipeline library too: the samplers are made in
+    // one order in every process now (`pipeline::samplers`), which is what kept them out. 1,670 such
+    // pipelines were compiled again at every start (second run with it: worst second 5.9 against 2.7 fps)
+    ("VICTORY_LIBRARY_STATIC_SAMPLERS", "1"),
     ("VICTORY_CARD_AWAKE", "1"),
     ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
     ("VICTORY_INDIRECT_WINDOW", "1"),

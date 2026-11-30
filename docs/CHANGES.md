@@ -3,6 +3,22 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: static-sampler pipelines kept in the library; the rest of the engine's quality patches (on)
+
+`apps/victory/src/play.rs` (`SETTINGS`): `VICTORY_LIBRARY_STATIC_SAMPLERS=1`, `VICTORY_TREE_TESS=0`,
+`VICTORY_GRASS_SHADOWS=0`, `VICTORY_SHADOW_EXTRAS=0`, `VICTORY_TESS_LOW=1`.
+
+Pipelines whose root signatures have static samplers were never loaded from or stored in the host pipeline library,
+because the driver keeps such samplers in a table of its own by the order a process first makes them, and a pipeline
+loaded in another process read through other samplers (posterized colour grading, 2026-11-26). Since then
+`pipeline::samplers` makes every static sampler in one order at the device's start in every process, which is the fix
+the library's note asked for; the exclusion stayed. Every start compiled about 1,670 pipelines again. With them kept:
+the first run stores them (library 196 MB), the second run's worst second 5.9 fps against 2.7, mean 13.49 against
+13.08; colour grading and skin in the shots as before. The four engine patches (VIctory-Hydra's, verified against
+1.0.2.1 like the others) turn off tree tessellation, grass shadows and alpha-tinted / particle shadows and set
+tessellation and deep surface low: 13.57 against 13.08 fps, pictures alike. Both together, a control run: pictures
+right, fps within the route's spread.
+
 ## 2026-11-30: the card's room for textures no longer counts frame generation twice; eviction follows the line
 
 `apps/victory/src/play.rs` (`VICTORY_TEXTURE_ROOM_PERCENT` 86 with frame generation too, not 80; log pruning),
