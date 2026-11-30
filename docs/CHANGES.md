@@ -3,6 +3,14 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: VIctory-Hydra's faster BCPack decoder
+
+`crates/victory-formats/src/bcpack.rs`, replaced by ToLIManl/VIctory-Hydra's of a68a9b6 ("faster bit-exact BCPack
+decode", GPL-3.0-or-later): the same public interface, rANS lookups of a model kept together and branchless symbols.
+The title streams most textures through DirectStorage as BCPack, decoded on our workers. The crate's tests pass as
+before (11), and the throughput benchmark (`bcpack_throughput`, release) gives 77.1 / 78.0 / 55.3 MB/s out for BC1 /
+BC4 / BC7 against 70.6 / 67.3 / 40.5 before: 9, 16 and 37 % more.
+
 ## 2026-11-30: frame generation leaves the black bars of cutscenes alone (on)
 
 `crates/victory-gpu/src/streamline/bars.rs` (new), `streamline/fsr.rs` (`generation_rect`).
