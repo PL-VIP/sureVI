@@ -3,6 +3,19 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: frame generation leaves the black bars of cutscenes alone (on)
+
+`crates/victory-gpu/src/streamline/bars.rs` (new), `streamline/fsr.rs` (`generation_rect`).
+
+The user: with FSR 3 frame generation the black bars above and below cutscenes flickered. FidelityFX was always told
+to generate the whole back buffer, and in the bars the scene's depth and motion vectors hold nothing, so generated
+frames smeared the picture into them. FidelityFX takes an area to generate (`generationRect`, "in case only a part
+of the screen is used e.g. due to movie bars"). A compute pass over the colour it is given now marks each row with
+anything brighter than black, a read-back a few presents later finds the bars (black at both ends, as many rows at
+each within a hundredth of the height, 4-25 % of it each, the same twice), and the area left is given.
+`VICTORY_FG_BARS=0`: the whole picture, as before. Bursts of 12 window pictures 120 ms apart at five cutscene moments:
+14 of 60 pictures with lit rows in the bars without it (the picture smeared into the bottom bar), 0 of 60 with it.
+
 ## 2026-11-30: the card's clock keeper off; where a mission-1 frame goes
 
 `apps/victory/src/play.rs` (`VICTORY_CARD_AWAKE=0`), `crates/victory-gpu/src/host.rs` (`VICTORY_LAND_ASIDE`, off;

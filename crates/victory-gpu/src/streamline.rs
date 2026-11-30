@@ -191,6 +191,7 @@ macro_rules! once {
     }};
 }
 
+pub(crate) mod bars;
 pub(crate) mod fsr;
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);

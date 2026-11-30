@@ -655,6 +655,9 @@ pub(crate) fn before_present(
         }
     }
     let on = prepared && wanted;
+    // sureVI: without the black bars of a cutscene, which the generated
+    // frames otherwise moved the picture into (`super::bars`).
+    let (top, rows) = if on { super::bars::area(device, list, base, size) } else { (0, size[1]) };
     let mut configure = ConfigureFrameGeneration {
         header: Header::new(CONFIGURE_FRAMEGENERATION),
         swap_chain: swap_chain.as_raw(),
@@ -670,7 +673,7 @@ pub(crate) fn before_present(
         },
         flags: debug,
         only_present_generated: false,
-        generation_rect: Rect { left: 0, top: 0, width: size[0] as i32, height: size[1] as i32 },
+        generation_rect: Rect { left: 0, top: top as i32, width: size[0] as i32, height: rows as i32 },
         frame_id,
     };
     // SAFETY: our context and a filled description.
@@ -848,6 +851,10 @@ pub(crate) fn line_counts() -> Option<(u64, u64, u64, u64)> {
     static LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let due = LINES.fetch_add(1, Relaxed) % 10 == 9;
     (SWAP_CHAIN.load(Relaxed) && due).then(|| {
+        let [bars, whole] = super::bars::SEEN.each_ref().map(|n| n.swap(0, Relaxed));
+        if bars + whole > 0 {
+            tracing::info!(bars, whole, "sureVI: FSR 3 frame generation's area, presents since the last line: without black bars, the whole picture");
+        }
         (PRESENTS_ON.swap(0, Relaxed), PRESENTS_OFF.swap(0, Relaxed), FAILED.swap(0, Relaxed), HUDLESS_GIVEN.swap(0, Relaxed))
     })
 }
