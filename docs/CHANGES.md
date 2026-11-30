@@ -3,6 +3,20 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: windows of title memory on a finer grid (RAM)
+
+`apps/victory/src/play.rs` (`VICTORY_WINDOW_KB=256`, `VICTORY_WINDOW_TAILS=1`).
+
+The user's 40-minute session slowed from 10 to 7 fps (preparing 50 to 170 ms a frame) and ended in the title's own
+fatal error after a 33-second stall ("Unsignaled CrossQueueBarrier"), with the emergency commit reserve used up. The
+machine has 16 GB: in the driven runs the PC had 0.3-1.4 GB free, the process 19-20 GB private of which 2-7 GB in
+memory, and 4.9-5.3 GB of the PC's memory shared with the card. A diagnostics census: host copies of title memory
+3.6 GB, of them 685 windows outside buffers 2.8 GB, of which only 1.6 GB lies between the lowest and highest address
+ever asked for in each (4 MiB windows). `crate::shadow` has a finer grid and windows begun at the first byte asked for,
+left off "until a run with the memory line's window counts has shown what the finer grids give". Measured: the PC's
+memory shared with the card 4.12 against 5.09 GB, private 18.65 against 19.55 GB, free RAM 1.52 against 0.94 GB, fps
+13.43 against 13.72, the worst second 3.6 against 1.6. On by default now. (Sh4rron/XyVI note 32 GB of RAM as the need.)
+
 ## 2026-11-30: views fitted to their texture's levels; stand-ins on (128 texels)
 
 `crates/victory-gpu/src/descriptor/host.rs` (`fit_levels`, `LEVELS_FITTED`), `resource.rs` (`fallback_side` 128 by

@@ -132,6 +132,12 @@ const SETTINGS: &[(&str, &str)] = &[
     // or given the card's memory; the title renders at 960x540 here): "no room" 11/80 lines against 21-23, 14.19
     // against 13.75-13.78 fps, faces and lettering as sharp in the shots (`crate::resource::max_side`)
     ("VICTORY_TEXTURE_MAX_SIDE", "1024"),
+    // sureVI: windows of title memory outside buffers cut on 256 KiB and begun at the first byte asked for (the
+    // code's own switches, left at 4 MiB until measured). 16 GB of RAM ran out: 685 windows held 2.8 GB of which
+    // 1.6 GB was ever asked for; with these the PC's memory shared with the card 4.12 against 5.09 GB, free RAM
+    // 1.52 against 0.94 GB, fps 13.43 against 13.72 (`crate::shadow` `window`, `tails`)
+    ("VICTORY_WINDOW_KB", "256"),
+    ("VICTORY_WINDOW_TAILS", "1"),
     ("VICTORY_PRELUDE_UPLOADS", "1"),
     ("VICTORY_SHOW_NEW_LATER", "1"),
     // sureVI: small textures (64 KiB and less) at 4 KiB multiples in their block. With 64 KiB multiples
