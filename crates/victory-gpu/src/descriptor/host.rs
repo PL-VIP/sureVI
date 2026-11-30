@@ -5040,6 +5040,14 @@ fn make_twinned(
                 {
                     from_base(desc, copy.base);
                 }
+                // sureVI: never past the levels the host texture has.
+                if let Some(desc) = &mut desc {
+                    // SAFETY: a live texture.
+                    let levels = u32::from(unsafe { texture.GetDesc() }.MipLevels);
+                    if fit_levels(desc, levels) {
+                        LEVELS_FITTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 // SAFETY: a live texture and a slot of our heap.
                 unsafe {
                     device.CreateShaderResourceView(
@@ -5192,6 +5200,87 @@ fn from_base(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, base: u32) {
         t.MipLevels = t.MipLevels.saturating_sub(lost).max(1);
     }
     t.ResourceMinLODClamp = (t.ResourceMinLODClamp - base as f32).max(0.0);
+}
+
+/// sureVI: views of host textures fitted to the texture's levels
+/// ([`fit_levels`]) since the start.
+pub(crate) static LEVELS_FITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// sureVI: a 2D (array) view `desc` made to fit a texture of `levels`
+/// levels: its first level within them, its count to their end at most.
+/// Whether it had to be changed. A view made for one host copy of a texture
+/// and given another with fewer levels (a small stand-in, `crate::resource`
+/// `low_copies`, after a copy with every level) asked for levels the texture
+/// had not: the D3D12 debug layer named it ("MostDetailedMip (value = 1) ...
+/// MipLevels (value = 7) must be between 1 and 5") right before the device
+/// was removed with DXGI_ERROR_INVALID_CALL.
+fn fit_levels(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, levels: u32) -> bool {
+    if levels == 0 {
+        return false;
+    }
+    let fit = |first: &mut u32, count: &mut u32| {
+        let was = (*first, *count);
+        *first = (*first).min(levels - 1);
+        if *count != u32::MAX {
+            *count = (*count).clamp(1, levels - *first);
+        }
+        was != (*first, *count)
+    };
+    match desc.ViewDimension {
+        // SAFETY: the member its dimension says.
+        D3D12_SRV_DIMENSION_TEXTURE2D => unsafe {
+            let t = &mut desc.Anonymous.Texture2D;
+            fit(&mut t.MostDetailedMip, &mut t.MipLevels)
+        },
+        // SAFETY: as above.
+        D3D12_SRV_DIMENSION_TEXTURE2DARRAY => unsafe {
+            let t = &mut desc.Anonymous.Texture2DArray;
+            fit(&mut t.MostDetailedMip, &mut t.MipLevels)
+        },
+        // SAFETY: as above.
+        D3D12_SRV_DIMENSION_TEXTURECUBE => unsafe {
+            let t = &mut desc.Anonymous.TextureCube;
+            fit(&mut t.MostDetailedMip, &mut t.MipLevels)
+        },
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod fit_levels_tests {
+    use super::fit_levels;
+    use windows::Win32::Graphics::Direct3D12::*;
+
+    fn view(first: u32, count: u32) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        D3D12_SHADER_RESOURCE_VIEW_DESC {
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: first, MipLevels: count, ..Default::default() },
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_view_past_the_textures_levels_is_fitted() {
+        // The debug layer's case: from level 1, 7 levels, on a texture of 5.
+        let mut v = view(1, 7);
+        assert!(fit_levels(&mut v, 5));
+        // SAFETY: a 2D view.
+        let t = unsafe { v.Anonymous.Texture2D };
+        assert_eq!((t.MostDetailedMip, t.MipLevels), (1, 4));
+        // One that fits stays; "all from here" stays all.
+        let mut v = view(0, 5);
+        assert!(!fit_levels(&mut v, 5));
+        let mut v = view(2, u32::MAX);
+        assert!(!fit_levels(&mut v, 5));
+        // A first level past the end: the last one.
+        let mut v = view(6, 1);
+        assert!(fit_levels(&mut v, 5));
+        // SAFETY: as above.
+        let t = unsafe { v.Anonymous.Texture2D };
+        assert_eq!((t.MostDetailedMip, t.MipLevels), (4, 1));
+    }
 }
 
 /// Writes of a slot with another view of the placed texture it showed,

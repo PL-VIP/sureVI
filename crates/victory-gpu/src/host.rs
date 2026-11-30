@@ -792,7 +792,7 @@ fn sure_vi_memory_line() {
          list scratch {} chunks {} MB, of them spare {} ({} MB), reused so far {}; other list uploads {} ({} MB); \
          staging blocks {} ({} MB); texture blocks {} ({} MB on the card), textures made in their free pieces on a \
          full card {} ({} found the piece gone), copies capped at VICTORY_TEXTURE_MAX_SIDE {} ({} MB of title levels \
-         left out), stand-ins on a full card {} (made whole again {}); since the start: host copies of textures \
+         left out), stand-ins on a full card {} (made whole again {}), views fitted to their texture's levels {}; since the start: host copies of textures \
          let go {} ({} MB), of them by slot eviction {} ({} MB; slots put back {}, made again {}, of them within \
          the fast-back time {})",
         alive[0],
@@ -817,6 +817,7 @@ fn sure_vi_memory_line() {
         crate::resource::CAPPED[1].load(Ordering::Relaxed) >> 20,
         crate::resource::LOW_COUNTS[0].load(Ordering::Relaxed),
         crate::resource::LOW_COUNTS[1].load(Ordering::Relaxed),
+        crate::descriptor::host::LEVELS_FITTED.load(Ordering::Relaxed),
         crate::resource::KINDS[2].load(Ordering::Relaxed),
         crate::resource::KINDS[3].load(Ordering::Relaxed) >> 20,
         crate::resource::SLOT_EVICT[0].load(Ordering::Relaxed),

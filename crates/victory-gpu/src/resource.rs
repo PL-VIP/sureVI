@@ -1379,11 +1379,11 @@ fn top_cap(desc: &ResourceDesc) -> u32 {
 
 /// sureVI: the longest side of the stand-in a texture picked by index gets
 /// when the card has no room for its host copy
-/// (`VICTORY_TEXTURE_FALLBACK_SIDE=<texels>`, 16 to 1024, e.g. 128; unset
-/// or 0: none, the slot waits empty as before). Off by default: with it,
-/// 3 of 8 driven runs lost the device ("invalid call", while the texture
-/// pass made textures ready on a full card) against 2 of 75 runs without
-/// it; the cause is not found yet (no D3D12 debug layer on this machine). The stand-in is the texture's
+/// (`VICTORY_TEXTURE_FALLBACK_SIDE=<texels>`, 16 to 1024; 128 unless set;
+/// 0: none, the slot waits empty as before). Its first version lost the
+/// device in 3 of 8 runs: a view made for a copy with every level was
+/// given a stand-in with fewer (`crate::descriptor::host` `fit_levels`
+/// fits views to their texture's levels now; 0 losses in 4 runs after). The stand-in is the texture's
 /// own smallest levels, which lie at the start of its memory and arrive
 /// first: a few kilobytes. Without it the slot read zeros until the card
 /// had room: black objects, and objects drawn through an alpha test (leaves,
@@ -1394,7 +1394,7 @@ pub(crate) fn fallback_side() -> u64 {
         std::env::var("VICTORY_TEXTURE_FALLBACK_SIDE")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(0, |side| if side == 0 { 0 } else { side.clamp(16, 1024) })
+            .map_or(128, |side| if side == 0 { 0 } else { side.clamp(16, 1024) })
     })
 }
 

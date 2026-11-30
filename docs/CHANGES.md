@@ -3,6 +3,20 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: views fitted to their texture's levels; stand-ins on (128 texels)
+
+`crates/victory-gpu/src/descriptor/host.rs` (`fit_levels`, `LEVELS_FITTED`), `resource.rs` (`fallback_side` 128 by
+default), `host.rs` (memory line).
+
+With Windows' Graphics Tools installed for it (and removed after), a diagnostics run with `VICTORY_D3D12_DEBUG=1`
+named the call behind the device losses of the stand-ins below: `CreateShaderResourceView` with MostDetailedMip 1 and
+MipLevels 7 on a texture of 5 levels, then `RemoveDevice` with DXGI_ERROR_INVALID_CALL. A view described for one host
+copy of a texture (every level) was made on another with fewer (a stand-in). Every view of a host texture is now
+fitted to the levels the texture has before it is made: its first level within them, its count to their end at most.
+Four runs with stand-ins after it (two of them under the debug layer, where both runs before had lost the device): no
+device lost, no invalid view reported, 2-3 views fitted a run, 259-655 stand-ins a run of which all but a few were made
+whole again; fps 13.40-13.47. So the stand-ins are on by default.
+
 ## 2026-11-30: small stand-ins for textures on a full card (off: device losses)
 
 `crates/victory-gpu/src/resource.rs` (`fallback_side`, `low_copies`, `stand_in_fits`, `regrow_low`; `want_level`
