@@ -128,6 +128,10 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_TEXTURE_CATCHUP", "0"),
     ("VICTORY_TEXTURE_STAGE_MS", "16"),
     ("VICTORY_LEVELS_ON_DEMAND", "0"),
+    // sureVI: host copies of textures keep at most 1,024 texels a side (their larger levels are not read, uploaded
+    // or given the card's memory; the title renders at 960x540 here): "no room" 11/80 lines against 21-23, 14.19
+    // against 13.75-13.78 fps, faces and lettering as sharp in the shots (`crate::resource::max_side`)
+    ("VICTORY_TEXTURE_MAX_SIDE", "1024"),
     ("VICTORY_PRELUDE_UPLOADS", "1"),
     ("VICTORY_SHOW_NEW_LATER", "1"),
     // sureVI: small textures (64 KiB and less) at 4 KiB multiples in their block. With 64 KiB multiples

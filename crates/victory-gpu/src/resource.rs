@@ -1330,6 +1330,54 @@ pub(crate) fn held_only() -> bool {
     })
 }
 
+/// sureVI: the longest side a host copy of a placed texture keeps
+/// (`VICTORY_TEXTURE_MAX_SIDE=<texels>`, 256 to 16384; unset or 0: every
+/// level the views show, as before). A larger texture's copy begins at its
+/// first level within it ([`top_cap`]), as a copy begins at the first level
+/// its views show ([`held_only`]): the views of the larger levels show from
+/// there ([`crate::descriptor::host`] `from_base`), and the larger levels are
+/// neither read, nor uploaded, nor given the card's memory.
+///
+/// The title renders at 960x540 on Series S settings: a level of more than
+/// 1,024 texels a side is sampled only where a surface is that close, and
+/// each such level is three quarters of its texture's bytes. On a 6 GB card
+/// the texture queue stood at its line in most of an open-world session
+/// (59 of 106 lines "no room", 2026-11-30) and new textures waited: black
+/// or missing objects.
+pub(crate) fn max_side() -> u64 {
+    static SIDE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_MAX_SIDE")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&side| side != 0)
+            .map_or(0, |side| side.clamp(256, 16384))
+    })
+}
+
+/// sureVI: the first level of a texture of `width` x `height` with `levels`
+/// levels whose longest side is at most `side` ([`max_side`]; 0: level 0).
+pub(crate) fn cap_level(width: u64, height: u64, levels: u32, side: u64) -> u32 {
+    if side == 0 || levels <= 1 {
+        return 0;
+    }
+    let mut level = 0;
+    while level + 1 < levels && (width >> level).max(height >> level) > side {
+        level += 1;
+    }
+    level
+}
+
+/// sureVI: [`cap_level`] of a texture description.
+#[cfg(windows)]
+fn top_cap(desc: &ResourceDesc) -> u32 {
+    cap_level(desc.width, u64::from(desc.height), u32::from(desc.mip_levels), max_side())
+}
+
+/// Since the start: host copies made with a first level raised by
+/// [`max_side`], and the bytes of title memory their levels above it hold.
+pub(crate) static CAPPED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// The first level a placed texture's view shows: of views of one 2D
 /// texture (the others show whole textures). After victory-amd 4436f8f1.
 pub(crate) fn first_mip(view: &[u32]) -> u32 {
@@ -1357,6 +1405,8 @@ pub(crate) fn read_from(layout: &victory_formats::texture::Layout, first: u32) -
 #[cfg(windows)]
 fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
     const TEXTURE_2D: u32 = 3;
+    // sureVI: not below the level a large texture is capped at.
+    let first = first.max(top_cap(desc));
     if first == 0
         || !fills(desc)
         || desc.dimension != TEXTURE_2D
@@ -1387,6 +1437,14 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
 /// [`placed_bytes`]. Remembered: asked for every slot that is looked at.
 #[cfg(windows)]
 pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
+    // sureVI: a texture capped at a level ([`max_side`]) is read from there.
+    let first = if max_side() != 0 && held_only() {
+        // SAFETY: 56 bytes in the description's layout.
+        let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+        first.max(top_cap(&d))
+    } else {
+        first
+    };
     if first == 0 || !held_only() {
         return placed_bytes(desc);
     }
@@ -1761,6 +1819,15 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             let first = wanted.min(viewed);
             if first != u32::MAX {
                 base = base_level(&r.desc, first);
+            } else if max_side() != 0 {
+                base = base_level(&r.desc, 0);
+            }
+            let capped = top_cap(&r.desc);
+            if capped > 0 && base >= capped {
+                CAPPED[0].fetch_add(1, Relaxed);
+                let whole = footprint(&r.desc).map_or(0, |f| f.size);
+                let kept = footprint(&r.desc.levels_from(base)).map_or(0, |f| f.size);
+                CAPPED[1].fetch_add(whole.saturating_sub(kept), Relaxed);
             }
         }
         let texture = match texture {
@@ -3955,6 +4022,26 @@ pub(crate) fn test_buffer(width: u64) -> This {
     );
     assert_eq!(hr, S_OK);
     out
+}
+
+#[cfg(test)]
+mod max_side_tests {
+    use super::cap_level;
+
+    #[test]
+    fn large_textures_begin_at_their_first_level_within_the_side() {
+        // Off: level 0.
+        assert_eq!(cap_level(4096, 4096, 13, 0), 0);
+        // 4096 square, 1024 a side kept: from level 2.
+        assert_eq!(cap_level(4096, 4096, 13, 1024), 2);
+        // Wide ones by their longer side.
+        assert_eq!(cap_level(2048, 512, 12, 1024), 1);
+        // Small or single-level ones as they are.
+        assert_eq!(cap_level(1024, 1024, 11, 1024), 0);
+        assert_eq!(cap_level(4096, 4096, 1, 1024), 0);
+        // Never past the last level.
+        assert_eq!(cap_level(8192, 8192, 2, 256), 1);
+    }
 }
 
 #[cfg(test)]

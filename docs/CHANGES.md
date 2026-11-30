@@ -3,6 +3,25 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: large textures kept from their first level of 1,024 texels (on)
+
+`crates/victory-gpu/src/resource.rs` (`max_side`, `cap_level`, `top_cap`; `base_level`, `placed_bytes_from` and the
+host copy's base take the cap; `CAPPED` counts), `host.rs` (memory line), `apps/victory/src/play.rs`
+(`VICTORY_TEXTURE_MAX_SIDE=1024`).
+
+The title renders at 960x540 with the Series S settings, and on a 6 GB card the texture queue stood at its line in
+most of an open-world session: new textures waited, objects black. A level of more than 1,024 texels a side is
+sampled only where a surface fills more than the whole render, and is three quarters of its texture. The host copy
+of a placed texture already begins at the first level its views show (`VICTORY_HELD_LEVELS`): views of larger levels
+show from there (`from_base`), and those levels are neither read nor uploaded nor given card memory. Now that first
+level is never below the one whose longer side is within `VICTORY_TEXTURE_MAX_SIDE` (unset or 0: as before). A view
+asking for level 0 of such a texture no longer grows its copy (`want_level` weighs the same cap).
+
+Driven route: 3,458 host copies capped, 9.3 GB of title levels not read or uploaded over the run; "no room" in 11 of
+80 lines against 21 and 23, fps 14.19 against 13.75 / 13.78, the worst second 5.2 against 2.9. The close-ups of Lucia
+(skin, brows) and the boat's lettering are as sharp in the shots. Also found on the way: a timing run of 2026-11-28
+gives the texture uploads 8-11 ms of the card a frame, which this cuts at the source.
+
 ## 2026-11-30: the water's local-light volumetrics left out (as VIctory-Midrange)
 
 `apps/victory/src/play.rs` (`VICTORY_LEAVE_OUT` adds 6f225b641c5b0708, `CS_TransmissionVolumetrics_Tiled_LocalLights`).
