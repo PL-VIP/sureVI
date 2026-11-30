@@ -9914,6 +9914,17 @@ impl Meter {
                 tracing::info!(
                     "sureVI: after the barrier groups that order writes, per frame: {next_dispatch:.1} a dispatch,                      {both_known:.1} of them with a dispatch before the group too and both finding all they touch through                      their bindings; {next_other:.1} another command"
                 );
+                let [looked, known, meet, unknown_views] =
+                    crate::draw::PROBE.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+                if looked > 0.0 {
+                    tracing::info!(
+                        "sureVI: the barrier probe, per frame (VICTORY_BARRIER_PROBE=1, counted only): {looked:.1} groups \
+                         that order writes before a dispatch, {known:.1} of them with both sides known, of those {meet:.1} \
+                         where a write meets the other side (needed) and {:.1} where nothing meets; {unknown_views:.1} \
+                         views without a range",
+                        known - meet
+                    );
+                }
                 if crate::list::group_sync() {
                     let [narrowed, old] = crate::list::group_sync_stats().map(|n| n as f64 / frames);
                     tracing::info!(

@@ -33,6 +33,14 @@ heap). The rest come before another group or the end of a list, where they hold 
 frame are candidates, and only those where the second dispatch does not read what the first wrote: the title places
 these groups on purpose, so most will be real dependencies.
 
+Measured with `VICTORY_BARRIER_PROBE=1` (`draw.rs` `touches`: each dispatch's ranges of title memory from its
+bindings, buffer views by their range, textures by their memory, root views to the end of their copy; counted only,
+every barrier still recorded): per frame ~379 such groups before a dispatch, ~129 with both sides' ranges known, of
+those ~95 where a write meets the other side and ~34 where nothing meets; ~156 views a frame had no range (placed
+textures above all). So a hazard check would leave out ~34 of the ~690 waits for idle a frame for certain, ~100 if the
+unknown ones went alike: 1-5 % of the card's time, not worth the risk of a wrong order (the narrow barriers of
+`VICTORY_GROUP_SYNC` distorted faces). Not taken further.
+
 ## 2026-11-30: static-sampler pipelines kept in the library; the rest of the engine's quality patches (on)
 
 `apps/victory/src/play.rs` (`SETTINGS`): `VICTORY_LIBRARY_STATIC_SAMPLERS=1`, `VICTORY_TREE_TESS=0`,

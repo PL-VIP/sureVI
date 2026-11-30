@@ -2138,6 +2138,21 @@ pub(crate) fn copy_state(this: This) -> Option<(u8, u64, u64)> {
     })
 }
 
+/// sureVI: the title memory texture `this` lies in, as (start, bytes) by
+/// its description (`None` for buffers), for the barrier probe
+/// (`draw.rs` `touches`). Not a use of the texture.
+#[cfg(windows)]
+pub(crate) fn texture_span(this: This) -> Option<(u64, u64)> {
+    if this.is_null() {
+        return None;
+    }
+    let r = resource(this);
+    if r.desc.dimension == BUFFER {
+        return None;
+    }
+    Some((r.data() as u64, footprint(&r.desc).map_or(1, |f| f.size.max(1))))
+}
+
 /// One line of where the card's memory is and what the queue of textures
 /// picked by index would need (`VICTORY_CARD_ACCOUNTING=1`; `draw.rs`
 /// `card_accounting` says when, and hands over the queue's side: `room`

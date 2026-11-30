@@ -568,6 +568,12 @@ pub(crate) struct State {
     /// sureVI: a barrier group that orders writes was recorded as a barrier
     /// and nothing since ([`State::order_seen`]).
     order_pending: bool,
+    /// sureVI: what the dispatches since the last barrier touched (`None`:
+    /// something else was recorded, or a dispatch whose touches are not
+    /// known), and what they had touched when an ordering group came
+    /// ([`barrier_probe`]).
+    since_barrier: Option<Vec<Touch>>,
+    before_order: Option<Vec<Touch>>,
     /// sureVI: the last command recorded was a dispatch whose program finds
     /// all it reads and writes through its bindings ([`access_known`]).
     known_last: bool,
@@ -578,6 +584,51 @@ pub(crate) struct State {
 /// group too where both find all they touch through their bindings (the
 /// barriers a hazard check could look at), and another command.
 pub(crate) static ORDER_NEXT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// sureVI: the barrier probe (`VICTORY_BARRIER_PROBE=1`; off by default):
+/// for a barrier group that orders writes between two dispatches, whether
+/// what the work since the barrier before touched meets what the next
+/// dispatch touches, a write on either side. Counted only: every barrier
+/// is recorded as before. [`PROBE`]: such groups looked at, of them where
+/// both sides were known, of those the ones where they meet (the barrier
+/// is needed), and the views a side could not say a range of.
+fn barrier_probe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BARRIER_PROBE").is_some_and(|v| v == "1"))
+}
+
+/// sureVI: [`barrier_probe`]'s counts since the last frame line.
+pub(crate) static PROBE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// sureVI: a range of title memory a dispatch reads or writes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Touch {
+    from: u64,
+    to: u64,
+    write: bool,
+}
+
+/// sureVI: whether work that touched `before` and work that touches
+/// `after` must be ordered: a write on either side over anything of the
+/// other.
+fn touches_meet(before: &[Touch], after: &[Touch]) -> bool {
+    before
+        .iter()
+        .any(|b| after.iter().any(|a| (a.write || b.write) && a.from < b.to && b.from < a.to))
+}
+
+/// sureVI: the title memory a view shows: a buffer view's range, a
+/// constant buffer's, a texture's memory; `None` where that is not known.
+fn view_range(view: &View) -> Option<(u64, u64)> {
+    match view {
+        View::Constant(at, size) => Some((*at, at + u64::from(*size).max(1))),
+        View::Shader(r, _) | View::Unordered(r, ..) => crate::descriptor::host::buffer_range(view)
+            .map(|(at, len)| (at, at + len.max(1)))
+            .or_else(|| crate::resource::texture_span(*r as This).map(|(at, len)| (at, at + len))),
+        View::Placed(..) => crate::descriptor::host::buffer_range(view).map(|(at, len)| (at, at + len.max(1))),
+        _ => None,
+    }
+}
 
 /// sureVI: whether `p`'s programs reach memory only through their bindings:
 /// not title memory by address, not views picked from the heap by an index.
@@ -3805,10 +3856,28 @@ impl State {
             }
         }
         let known = access_known(p);
+        let touched = if barrier_probe() { self.touches(p) } else { None };
         if std::mem::take(&mut self.order_pending) {
             ORDER_NEXT[0].fetch_add(1, Ordering::Relaxed);
             if self.known_last && known {
                 ORDER_NEXT[1].fetch_add(1, Ordering::Relaxed);
+            }
+            if barrier_probe() {
+                PROBE[0].fetch_add(1, Ordering::Relaxed);
+                if let (Some(before), Some(after)) = (self.before_order.take(), touched.as_ref())
+                    && !before.is_empty()
+                {
+                    PROBE[1].fetch_add(1, Ordering::Relaxed);
+                    if touches_meet(&before, after) {
+                        PROBE[2].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        if barrier_probe() {
+            match (self.since_barrier.as_mut(), touched) {
+                (Some(since), Some(touched)) => since.extend(touched),
+                _ => self.since_barrier = None,
             }
         }
         // SAFETY: an open list with everything set.
@@ -5133,6 +5202,46 @@ impl State {
     /// orders writes), for [`ORDER_NEXT`].
     pub(crate) fn order_seen(&mut self, orders: bool) {
         self.order_pending = orders;
+        if barrier_probe() {
+            self.before_order = if orders { self.since_barrier.take() } else { None };
+            self.since_barrier = Some(Vec::new());
+        }
+    }
+
+    /// sureVI: what dispatch `p` reads and writes, from its bindings, for
+    /// [`barrier_probe`]; `None` where any of it is not known.
+    fn touches(&self, p: &HostPipeline) -> Option<Vec<Touch>> {
+        if !access_known(p) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for stage in &p.stages {
+            for u in &stage.translated().used {
+                if u.kind == ResourceType::Sampler {
+                    continue;
+                }
+                let write = u.kind == ResourceType::Uav;
+                let range = match (u.root, self.roots_ref(true).get(usize::from(u.slot))) {
+                    (_, Some(&Root::View(at))) => {
+                        let s = crate::shadow::find(at, 1)?;
+                        (at, at + s.left(at).max(1))
+                    }
+                    (RootType::Table, Some(&Root::Table(table))) => {
+                        let view = crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4);
+                        match view.as_ref().and_then(view_range) {
+                            Some(range) => range,
+                            None => {
+                                PROBE[3].fetch_add(1, Ordering::Relaxed);
+                                return None;
+                            }
+                        }
+                    }
+                    _ => return None,
+                };
+                out.push(Touch { from: range.0, to: range.1, write });
+            }
+        }
+        Some(out)
     }
 
     /// sureVI: a command other than a dispatch was recorded.
@@ -5141,6 +5250,8 @@ impl State {
             ORDER_NEXT[2].fetch_add(1, Ordering::Relaxed);
         }
         self.known_last = false;
+        self.since_barrier = None;
+        self.before_order = None;
     }
 
     /// The title waits for earlier work (a barrier or a pipeline sync).
@@ -6105,6 +6216,21 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::staging_budget_per_frame;
+
+    #[test]
+    fn touches_meet_only_where_a_side_writes() {
+        use super::{Touch, touches_meet};
+        let r = |from, to| Touch { from, to, write: false };
+        let w = |from, to| Touch { from, to, write: true };
+        // Reads on both sides: no order needed.
+        assert!(!touches_meet(&[r(0, 100)], &[r(50, 150)]));
+        // A write before, a read after of the same bytes: needed.
+        assert!(touches_meet(&[w(0, 100)], &[r(99, 150)]));
+        // A read before, a write after: needed too.
+        assert!(touches_meet(&[r(0, 100)], &[w(0, 1)]));
+        // Apart: not needed.
+        assert!(!touches_meet(&[w(0, 100)], &[w(100, 200), r(300, 400)]));
+    }
 
     #[test]
     fn the_texspk_cap_grows_with_long_frames_only() {
