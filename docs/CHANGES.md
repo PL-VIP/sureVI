@@ -3,6 +3,23 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: small stand-ins for textures on a full card (off: device losses)
+
+`crates/victory-gpu/src/resource.rs` (`fallback_side`, `low_copies`, `stand_in_fits`, `regrow_low`; `want_level`
+keeps a stand-in while the card has no room), `draw.rs` (the texture pass's no-room branch), `host.rs` (the sweep
+calls `regrow_low`; the memory line counts stand-ins).
+
+The user asked for missing textures to show in a tiny resolution rather than black, and for whole objects not to go
+(an empty slot reads alpha zero too, so alpha-tested leaves and fences vanish). With
+`VICTORY_TEXTURE_FALLBACK_SIDE=<texels>` a texture picked by index that finds no room gets a host copy of its levels
+within that side (its smallest, at the start of its memory: a few kilobytes), marked as a stand-in; once a second,
+with room, up to 384 stand-ins have their slots made due again and the view of a due slot replaces the copy as a
+view asking for a larger level does. Measured: 65-240 stand-ins a run, almost all made whole again within the run;
+slot-seconds due 98,000-154,000. But 3 of 8 driven runs with it lost the host device ("invalid call", while the
+texture pass made textures ready on a full card), against 2 of 75 runs before; limiting it to textures that can have
+a stand-in at all and taking the copy's replacement through `want_level` did not stop it (1 of 4). So it stays off
+until a D3D12 debug layer run names the call.
+
 ## 2026-11-30: large textures kept from their first level of 1,024 texels (on)
 
 `crates/victory-gpu/src/resource.rs` (`max_side`, `cap_level`, `top_cap`; `base_level`, `placed_bytes_from` and the

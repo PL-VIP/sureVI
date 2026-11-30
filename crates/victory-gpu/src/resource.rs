@@ -1312,6 +1312,9 @@ struct Hosted {
     /// made after that came back: not taken so again for [`PROTECT_MS`].
     slot_evicted: std::sync::atomic::AtomicU64,
     slot_returned: std::sync::atomic::AtomicU64,
+    /// sureVI: its host copy is a small stand-in made on a full card
+    /// ([`low_copies`]), to be made whole once the card has room.
+    low: std::sync::atomic::AtomicBool,
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -1372,6 +1375,118 @@ pub(crate) fn cap_level(width: u64, height: u64, levels: u32, side: u64) -> u32 
 #[cfg(windows)]
 fn top_cap(desc: &ResourceDesc) -> u32 {
     cap_level(desc.width, u64::from(desc.height), u32::from(desc.mip_levels), max_side())
+}
+
+/// sureVI: the longest side of the stand-in a texture picked by index gets
+/// when the card has no room for its host copy
+/// (`VICTORY_TEXTURE_FALLBACK_SIDE=<texels>`, 16 to 1024, e.g. 128; unset
+/// or 0: none, the slot waits empty as before). Off by default: with it,
+/// 3 of 8 driven runs lost the device ("invalid call", while the texture
+/// pass made textures ready on a full card) against 2 of 75 runs without
+/// it; the cause is not found yet (no D3D12 debug layer on this machine). The stand-in is the texture's
+/// own smallest levels, which lie at the start of its memory and arrive
+/// first: a few kilobytes. Without it the slot read zeros until the card
+/// had room: black objects, and objects drawn through an alpha test (leaves,
+/// fences, hair) gone whole, their alpha zero too.
+pub(crate) fn fallback_side() -> u64 {
+    static SIDE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_FALLBACK_SIDE")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(0, |side| if side == 0 { 0 } else { side.clamp(16, 1024) })
+    })
+}
+
+thread_local! {
+    /// While set ([`low_copies`]), host copies of placed textures made on
+    /// this thread are stand-ins of their levels within [`fallback_side`].
+    static LOW_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// sureVI: host copies made on this thread until the guard is dropped are
+/// small stand-ins ([`fallback_side`]); for the texture pass on a full card.
+pub(crate) fn low_copies() -> LowCopies {
+    LowCopies(LOW_COPY.with(|f| f.replace(true)))
+}
+
+/// See [`low_copies`]; what was set before.
+pub(crate) struct LowCopies(bool);
+
+impl Drop for LowCopies {
+    fn drop(&mut self) {
+        LOW_COPY.with(|f| f.set(self.0));
+    }
+}
+
+/// sureVI: title textures whose host copy is a stand-in, by address, to be
+/// made whole when the card has room ([`regrow_low`]).
+#[cfg(windows)]
+static LOW: std::sync::Mutex<std::collections::BTreeSet<usize>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// sureVI: since the start: stand-ins made, made whole again.
+pub(crate) static LOW_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// sureVI: whether a placed texture of the description `desc` gets a
+/// stand-in ([`low_copies`]) when the card has no room: one whose copy
+/// could begin at a level within [`fallback_side`] (a 2D texture of one
+/// slice with levels, larger than that side). Others wait for room, as
+/// before: made whole on a full card they took the card past its budget.
+#[cfg(windows)]
+pub(crate) fn stand_in_fits(desc: &[u32; 14]) -> bool {
+    if fallback_side() == 0 || !held_only() {
+        return false;
+    }
+    // SAFETY: 56 bytes in the description's layout.
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    let low = cap_level(d.width, u64::from(d.height), u32::from(d.mip_levels), fallback_side());
+    low > 0 && base_level(&d, low) > 0
+}
+
+/// sureVI: stand-ins made whole at most a sweep (one a second).
+const REGROW_A_SWEEP: usize = 384;
+
+/// sureVI: with room on the card, up to [`REGROW_A_SWEEP`] stand-ins are
+/// let go as a copy with fewer levels is ([`want_level`]), and their slots
+/// made due again (`levels_waiting`): the texture pass makes them whole,
+/// and their slots show the stand-in until that upload has run. Called by
+/// the sweep.
+#[cfg(windows)]
+pub(crate) fn regrow_low() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if fallback_side() == 0 || !room_lately() {
+        return;
+    }
+    let picked: Vec<usize> = {
+        let mut low = LOW.lock().unwrap_or_else(|e| e.into_inner());
+        let picked: Vec<usize> = low.iter().take(REGROW_A_SWEEP).copied().collect();
+        for at in &picked {
+            low.remove(at);
+        }
+        picked
+    };
+    if picked.is_empty() {
+        return;
+    }
+    // A texture leaves the table before it is freed, under this lock.
+    let all = textures();
+    for at in picked {
+        if !all.contains(&at) {
+            continue;
+        }
+        // SAFETY: in the table, so alive while it is held.
+        let r = unsafe { &*(at as *const Resource) };
+        if !r.host.low.load(Relaxed) {
+            continue;
+        }
+        // Not let go here: the stand-in may stay until its slots are made
+        // again. With the flag down, the view the pass makes of a due slot
+        // asks for its level and is turned down no more (`want_level`), so
+        // the copy is replaced as any copy without a level a view shows is.
+        r.host.low.store(false, Relaxed);
+        LOW_COUNTS[1].fetch_add(1, Relaxed);
+        crate::descriptor::host::levels_waiting(r.data() as u64);
+    }
 }
 
 /// Since the start: host copies made with a first level raised by
@@ -1500,6 +1615,12 @@ pub(crate) fn want_level(this: This, first: u32) {
     if host.base == 0 || host.base <= base_level(&r.desc, first) {
         return;
     }
+    // sureVI: a stand-in stays until the card has room ([`regrow_low`]);
+    // made whole now it would be made a stand-in again at once.
+    if r.host.low.load(Relaxed) && !room_lately() {
+        return;
+    }
+    r.host.low.store(false, Relaxed);
     r.host.wanted.store(first, Relaxed);
     // Under the lock, as in `let_go_idle`.
     crate::texture::unstage(this);
@@ -1821,6 +1942,22 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 base = base_level(&r.desc, first);
             } else if max_side() != 0 {
                 base = base_level(&r.desc, 0);
+            }
+            // sureVI: a stand-in on a full card ([`low_copies`]).
+            let low_level = cap_level(r.desc.width, u64::from(r.desc.height), u32::from(r.desc.mip_levels), fallback_side());
+            let low = LOW_COPY.with(std::cell::Cell::get) && fallback_side() != 0 && low_level > base;
+            if low {
+                let raised = base_level(&r.desc, low_level);
+                if raised > base {
+                    base = raised;
+                    r.host.low.store(true, Relaxed);
+                    LOW.lock().unwrap_or_else(|e| e.into_inner()).insert(this as usize);
+                    LOW_COUNTS[0].fetch_add(1, Relaxed);
+                } else {
+                    r.host.low.store(false, Relaxed);
+                }
+            } else {
+                r.host.low.store(false, Relaxed);
             }
             let capped = top_cap(&r.desc);
             if capped > 0 && base >= capped {
@@ -3405,6 +3542,7 @@ fn hand_out_resource(
             grown: std::sync::atomic::AtomicBool::new(false),
             slot_evicted: std::sync::atomic::AtomicU64::new(0),
             slot_returned: std::sync::atomic::AtomicU64::new(0),
+            low: std::sync::atomic::AtomicBool::new(false),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).

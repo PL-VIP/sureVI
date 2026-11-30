@@ -929,6 +929,11 @@ pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), 
 /// new ones, since the start.
 pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 
+/// sureVI: stand-ins a pass makes at most (`crate::resource::fallback_side`):
+/// a few kilobytes each, but a pass after a scene's cut finds thousands of
+/// slots due.
+const LOW_A_PASS: u32 = 1024;
+
 /// sureVI: textures picked by index made in free pieces of the blocks while
 /// the card had no room for new ones, and of them those whose piece was gone
 /// when the texture was made (held back), since the start.
@@ -3189,6 +3194,8 @@ impl State {
             once!("textures picked by index: the card has no room for more; they wait");
         }
         let mut refused = 0;
+        // sureVI: stand-ins made by this pass (`LOW_A_PASS`).
+        let mut low_made = 0u32;
         let baking = crate::texture::BAKING.get();
         before(0, || {
             // Room again: the slots held back while the card was full are
@@ -3475,6 +3482,8 @@ impl State {
             // Held from the free-pieces decision until the host texture is
             // made: it is cut from a free piece or not made at all.
             let mut only_free = None;
+            // Held likewise: the host texture made is a stand-in.
+            let mut low = None;
             if !room {
                 let has_its_texture = reupload_when_full()
                     && rest(1, || heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle)));
@@ -3492,6 +3501,17 @@ impl State {
                 if fits {
                     only_free = Some(crate::pool::only_free_pieces());
                     HEAP_TEXTURES_IN_FREE_PIECES[0].fetch_add(1, Ordering::Relaxed);
+                } else if !has_its_texture
+                    && low_made < LOW_A_PASS
+                    && heap.handle(index).and_then(crate::descriptor::view).is_some_and(|view| match view {
+                        View::Placed(false, resource, _) => crate::resource::stand_in_fits(&resource),
+                        _ => false,
+                    })
+                {
+                    // sureVI: a stand-in of its smallest levels, not an empty
+                    // slot (`crate::resource::fallback_side`).
+                    low = Some(crate::resource::low_copies());
+                    low_made += 1;
                 } else if !has_its_texture {
                     refused += 1;
                     outcome(slot_outcome::HELD);
@@ -3579,6 +3599,7 @@ impl State {
                 }
             };
             let texture = timed(5, || crate::resource::host_resource(resource));
+            drop(low.take());
             // sureVI: the piece was gone (another thread took it, or the
             // texture is larger than it looked): held back as on a full card.
             if only_free.take().is_some() && texture.is_none() {
