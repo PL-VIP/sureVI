@@ -3,6 +3,26 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: textures made in free pieces of the blocks on a full card (from XyVI / cool_fox #166; on)
+
+`crates/victory-gpu/src/pool.rs` (`only_free_pieces`, `fits_free`; blocks in use cut before empty ones),
+`draw.rs` (`fill_free_pieces`, `HEAP_TEXTURES_IN_FREE_PIECES`), `resource.rs` (no texture of its own on that path),
+`host.rs` (the memory line counts them). Ported from Xyqc/XyVI a253942 (an RTX 3060 Laptop line), itself cool_fox
+#166.
+
+The user, after the fixes of the morning: still many missing textures in the open world. Their session: "no room" in
+59 of 106 lines, with 0.5-0.6 GB of the texture blocks free in pieces all the while. Blocks go back to the card only
+when no texture is left in them, so while the title streams textures in and out the free pieces add up, and a new
+texture that would fit in one waited for room all the same. Now on a card over its line a texture that fits in a
+free piece of a block there is is made there (it takes none of the card's memory that is not ours already); a piece
+gone by then holds the slot back as before. `VICTORY_FILL_FREE_PIECES=0`: as before. Driven route: slot-seconds due
+185,360 against 449,385, the largest queue 3,665 against 11,721, about 225,000 textures made in free pieces (6
+found their piece gone), fps 13.49 against 13.70 (within the spread), shots right.
+
+Also measured and left off: `VICTORY_LEVELS_ON_DEMAND=1` ("no room" 67/79, 7.35 fps: harmful here too, as
+sh4rron/VIctory-Midrange found) and `VICTORY_CARD_BUFFERS_MB=256` ("no room" 2/77, but buffers read from the PC's
+memory: 5.06 fps).
+
 ## 2026-11-30: VIctory-Hydra's faster BCPack decoder
 
 `crates/victory-formats/src/bcpack.rs`, replaced by ToLIManl/VIctory-Hydra's of a68a9b6 ("faster bit-exact BCPack

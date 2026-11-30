@@ -234,14 +234,20 @@ impl<B: Clone> Pool<B> {
             return None;
         }
         self.rested(now);
+        // sureVI (cool_fox #166, by Xyqc/XyVI a253942): blocks in use first,
+        // the empty ones after: a cut from an empty block kept ahead has
+        // another made ahead in its place.
         let mut found = None;
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            if let Some(block) = block
-                && ripe.is(block)
-                && let Some(start) = block.free.take(len, align)
-            {
-                found = Some((i, start));
-                break;
+        'look: for empty in [false, true] {
+            for (i, block) in self.blocks.iter_mut().enumerate() {
+                if let Some(block) = block
+                    && ripe.is(block)
+                    && block.free.whole(BLOCK) == empty
+                    && let Some(start) = block.free.take(len, align)
+                {
+                    found = Some((i, start));
+                    break 'look;
+                }
             }
         }
         if found.is_none() && ripe.ahead > 0 {
@@ -256,6 +262,10 @@ impl<B: Clone> Pool<B> {
         let (i, start) = match found {
             Some(found) => found,
             None => {
+                // The texture pass's free-pieces path: no block is made.
+                if only_free() {
+                    return None;
+                }
                 let memory = self.grow(now, &mut make)?;
                 let i = self.add(memory, ripe.started);
                 (i, self.blocks[i].as_mut()?.free.take(len, align)?)
@@ -270,6 +280,7 @@ impl<B: Clone> Pool<B> {
             }
             let empty = self.blocks.iter().flatten().filter(|b| b.free.whole(BLOCK)).count();
             if empty < ripe.ahead
+                && !only_free()
                 && let Some(memory) = self.grow(now, &mut make)
             {
                 self.add(memory, ripe.started);
@@ -405,6 +416,50 @@ static HELD: AtomicU64 = AtomicU64::new(0);
 /// by us that new textures take first.
 pub(crate) fn texture_room() -> u64 {
     (lock(&TEXTURES).blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed))
+}
+
+thread_local! {
+    /// While set ([`only_free_pieces`]), textures made on this thread are
+    /// cut only from the free ranges of the blocks there are: no block is
+    /// made, and a texture that finds none is not made at all (`resource.rs`
+    /// makes no texture of its own in its place).
+    static ONLY_FREE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// sureVI (cool_fox #166, as ported by Xyqc/XyVI a253942): textures made on
+/// this thread until the guard is dropped take no more of the card
+/// ([`ONLY_FREE`]). For the texture pass on a card over its line, where the
+/// blocks held 0.5-0.6 GB free in pieces while new textures waited for room
+/// (the user's sessions of 2026-11-29 and 30).
+pub(crate) fn only_free_pieces() -> OnlyFree {
+    OnlyFree(ONLY_FREE.with(|f| f.replace(true)))
+}
+
+/// Whether [`only_free_pieces`] holds on this thread.
+pub(crate) fn only_free() -> bool {
+    ONLY_FREE.with(std::cell::Cell::get)
+}
+
+/// See [`only_free_pieces`]; what was set before.
+pub(crate) struct OnlyFree(bool);
+
+impl Drop for OnlyFree {
+    fn drop(&mut self) {
+        ONLY_FREE.with(|f| f.set(self.0));
+    }
+}
+
+/// Whether a texture of `len` bytes (at 64 KiB) fits in a free range of a
+/// texture block there is: made there, it takes none of the card's memory
+/// that is not ours already.
+pub(crate) fn fits_free(len: u64) -> bool {
+    const ALIGN: u64 = 64 << 10;
+    let mut pool = lock(&TEXTURES);
+    pool.rested(now());
+    pool.blocks
+        .iter()
+        .flatten()
+        .any(|b| b.free.0.iter().any(|(&start, &range)| start.next_multiple_of(ALIGN) + len <= start + range))
 }
 
 /// sureVI: how many blocks (64 MiB each) of textures and of staging buffers

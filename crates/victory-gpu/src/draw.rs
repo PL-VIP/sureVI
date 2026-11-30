@@ -929,6 +929,22 @@ pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), 
 /// new ones, since the start.
 pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 
+/// sureVI: textures picked by index made in free pieces of the blocks while
+/// the card had no room for new ones, and of them those whose piece was gone
+/// when the texture was made (held back), since the start.
+pub(crate) static HEAP_TEXTURES_IN_FREE_PIECES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// sureVI: whether a texture picked by index that fits in a free piece of
+/// the texture blocks is made while the card has no room
+/// (`VICTORY_FILL_FREE_PIECES`, on unless `0`; cool_fox #166 as ported by
+/// Xyqc/XyVI a253942). The blocks are kept while any texture is left in
+/// them, so on a card over its line 0.5-0.6 GB of them stood free in pieces
+/// while new textures waited, and their slots read zeros (black objects).
+fn fill_free_pieces() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FILL_FREE_PIECES").is_none_or(|v| v != "0"))
+}
+
 /// Whether a pass over the textures picked by index on a full card holds
 /// back the slots that need a new host copy (`VICTORY_FULL_CARD_PASS=0`:
 /// no, as before: they stay due, each pass looks at the same ones again
@@ -3456,10 +3472,27 @@ impl State {
             // had its colour only in the launches that entered the world
             // under the line. `VICTORY_REUPLOAD_WHEN_FULL=0`: refused, as
             // before.
+            // Held from the free-pieces decision until the host texture is
+            // made: it is cut from a free piece or not made at all.
+            let mut only_free = None;
             if !room {
                 let has_its_texture = reupload_when_full()
                     && rest(1, || heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle)));
-                if !has_its_texture {
+                // sureVI: one that fits in a free piece of the blocks there
+                // are is made all the same: it takes no more of the card.
+                let fits = !has_its_texture
+                    && fill_free_pieces()
+                    && heap.handle(index).and_then(crate::descriptor::view).is_some_and(|view| match view {
+                        View::Placed(false, resource, desc) => {
+                            crate::resource::placed_bytes_from(&resource, crate::resource::first_mip(&desc))
+                                .is_some_and(|len| crate::pool::fits_free(len.next_multiple_of(64 << 10)))
+                        }
+                        _ => false,
+                    });
+                if fits {
+                    only_free = Some(crate::pool::only_free_pieces());
+                    HEAP_TEXTURES_IN_FREE_PIECES[0].fetch_add(1, Ordering::Relaxed);
+                } else if !has_its_texture {
                     refused += 1;
                     outcome(slot_outcome::HELD);
                     if full_card_pass() {
@@ -3474,14 +3507,15 @@ impl State {
                         break;
                     }
                     continue;
-                }
-                let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
-                if n == 1 || n.is_multiple_of(500) {
-                    tracing::info!(
-                        so_far = n,
-                        slot = index,
-                        "a texture already on the card is brought up to date although the card has no room for new ones"
-                    );
+                } else {
+                    let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 1 || n.is_multiple_of(500) {
+                        tracing::info!(
+                            so_far = n,
+                            slot = index,
+                            "a texture already on the card is brought up to date although the card has no room for new ones"
+                        );
+                    }
                 }
             }
             // Gate new host texture creation / staging on commit reserve after
@@ -3545,6 +3579,17 @@ impl State {
                 }
             };
             let texture = timed(5, || crate::resource::host_resource(resource));
+            // sureVI: the piece was gone (another thread took it, or the
+            // texture is larger than it looked): held back as on a full card.
+            if only_free.take().is_some() && texture.is_none() {
+                HEAP_TEXTURES_IN_FREE_PIECES[1].fetch_add(1, Ordering::Relaxed);
+                refused += 1;
+                outcome(slot_outcome::HELD);
+                if full_card_pass() {
+                    tells.tell(index, write, Told::Held(frame + most));
+                }
+                continue;
+            }
             if crate::residency::upload_refused() {
                 served = false;
                 break;
