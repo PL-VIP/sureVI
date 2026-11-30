@@ -97,7 +97,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // one order in every process now (`pipeline::samplers`), which is what kept them out. 1,670 such
     // pipelines were compiled again at every start (second run with it: worst second 5.9 against 2.7 fps)
     ("VICTORY_LIBRARY_STATIC_SAMPLERS", "1"),
-    ("VICTORY_CARD_AWAKE", "1"),
+    // sureVI: off. On the RTX 3060 Laptop the card is busy most of the frame anyway (89 % with it off,
+    // nvidia-smi, mission 1), and the group that keeps its clocks up takes from the title: 14.21 and 14.46
+    // fps with it off against 12.94-13.71 in four runs with it on, same route, frame generation on
+    ("VICTORY_CARD_AWAKE", "0"),
     ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
     ("VICTORY_INDIRECT_WINDOW", "1"),
     ("VICTORY_INDIRECT_BATCH", "2"),

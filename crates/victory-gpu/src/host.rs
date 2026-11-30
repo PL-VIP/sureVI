@@ -452,14 +452,22 @@ fn sweep() {
     }
     #[cfg(feature = "diagnostics")]
     crate::book::check();
+    // (Its parts by name on a timeline: the sweep took 14 ms of a frame in
+    // mission 1 with the card idle, 2026-11-30.)
+    let mut part = crate::timeline::span("sweep: commit and spare chunks");
     crate::residency::refresh();
     if crate::residency::pressured() {
         trim_spare_chunks();
     }
+    part.next("sweep: texture blocks");
     crate::pool::room(host().and_then(|h| h.video_memory()));
+    part.next("sweep: pipeline library");
     crate::pipeline::trim_library();
+    part.next("sweep: buffer copies");
     crate::shadow::let_go_idle();
+    part.next("sweep: staging");
     crate::texture::let_go_idle();
+    part.next("sweep: texture copies");
     crate::resource::let_go_idle();
 }
 
@@ -3771,6 +3779,22 @@ pub(crate) fn settle_for_fence() {
     settle_now(WHY_FENCE);
 }
 
+/// Whether the lists that landed are reset by the helper thread
+/// ([`late_helper`]) after a submission is sent, not by the submitting
+/// thread itself (`VICTORY_LAND_ASIDE=1`; unset or 0: there, as before).
+///
+/// sureVI: a timeline of mission 1 on an RTX 3060 Laptop (diagnostics,
+/// 2026-11-30, the boat at 250 s): the card stood idle 22.8 ms of a 75.7 ms
+/// frame, 8.85 ms of it behind "resetting a host list", which the
+/// submitting thread did some 340 times a frame here, single ones up to
+/// 16.8 ms, before it prepared the next submission. Settling pokes the
+/// helper to do the same (`Host::settle`), so the lists are given back all
+/// the same, a little later.
+fn land_aside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_ASIDE").is_some_and(|v| v == "1"))
+}
+
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
 fn land() {
@@ -5798,8 +5822,14 @@ impl Host {
             LINE_MOVED.notify_one();
         }
         drop(submitted);
-        let _landing = crate::timeline::span("landed lists reset and given back");
-        land();
+        if land_aside() {
+            // The helper resets them, beside the next submission's preparing.
+            line().poke = true;
+            LINE_MOVED.notify_one();
+        } else {
+            let _landing = crate::timeline::span("landed lists reset and given back");
+            land();
+        }
         AFTER_SEND.fetch_add(after.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 

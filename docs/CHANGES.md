@@ -3,6 +3,29 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: the card's clock keeper off; where a mission-1 frame goes
+
+`apps/victory/src/play.rs` (`VICTORY_CARD_AWAKE=0`), `crates/victory-gpu/src/host.rs` (`VICTORY_LAND_ASIDE`, off;
+named timeline spans inside the sweep).
+
+Measured on the driven mission-1 route with frame generation on:
+
+- `nvidia-smi dmon`: with the clock keeper the card reads 98 % busy, but the keeper itself keeps it so. Without it,
+  89 % (single seconds down to 41-71 %), at full clocks (1,950 MHz) and 83 of 130 W: the card is busy but not
+  loaded, as the Nsight trace said (16 % of its SM throughput, waits for idle 36 % of a frame).
+- The keeper costs the title: 14.21 and 14.46 fps without it against 12.94, 13.18, 13.44 and 13.71 with it. Off by
+  default now.
+- A timeline of the diagnostics build (`VICTORY_TIMELINE`, the boat at 250 s, the plane at 330 s): the card ran
+  33-65 ms of 62-99 ms frames. In the boat scene the chain to the next submission ran through the title's own threads
+  (33-36 ms of the title's CPU work outside our spans) and through read-backs that tell the title what the card did
+  (up to 34 ms); 8.5-8.9 ms of the card's idle time a frame stood behind the submitting thread resetting landed lists
+  (some 340 resets a frame, single ones up to 17 ms). `VICTORY_LAND_ASIDE=1` leaves that to the helper thread: the
+  resets leave the chain, but the idle time is taken by the next cause, 13.71 against 13.44 fps: within the spread,
+  so it stays off. The sweep (once a second, the card idle) took 4.7-14 ms; its parts are named on the timeline now.
+
+So 20 rendered frames a second needs the card's own time cut, not ours on the CPU: the barriers between the title's
+~8,000 small dispatches (`docs/PLAN.md`, the next wall).
+
 ## 2026-11-30: static-sampler pipelines kept in the library; the rest of the engine's quality patches (on)
 
 `apps/victory/src/play.rs` (`SETTINGS`): `VICTORY_LIBRARY_STATIC_SAMPLERS=1`, `VICTORY_TREE_TESS=0`,
