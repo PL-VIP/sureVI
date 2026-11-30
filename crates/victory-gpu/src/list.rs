@@ -2650,6 +2650,7 @@ pub(crate) fn recorded_groups(this: This, count: u32, kind: groups::Kind, scope:
             GROUP_SYNC[1].fetch_add(1, Relaxed);
         }
         other.store(false, Relaxed);
+        with_state_quiet(this, |_, state| state.order_seen(kind == groups::Kind::Orders));
         // SAFETY: the same layout; no resource named.
         let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.

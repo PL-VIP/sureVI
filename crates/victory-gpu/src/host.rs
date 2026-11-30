@@ -9909,6 +9909,11 @@ impl Meter {
                      {out:.1} left out for that (VICTORY_GROUP_ACCESS={})",
                     crate::list::group_access()
                 );
+                let [next_dispatch, both_known, next_other] =
+                    crate::draw::ORDER_NEXT.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+                tracing::info!(
+                    "sureVI: after the barrier groups that order writes, per frame: {next_dispatch:.1} a dispatch,                      {both_known:.1} of them with a dispatch before the group too and both finding all they touch through                      their bindings; {next_other:.1} another command"
+                );
                 if crate::list::group_sync() {
                     let [narrowed, old] = crate::list::group_sync_stats().map(|n| n as f64 / frames);
                     tracing::info!(

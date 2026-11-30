@@ -26,6 +26,13 @@ Measured on the driven mission-1 route with frame generation on:
 So 20 rendered frames a second needs the card's own time cut, not ours on the CPU: the barriers between the title's
 ~8,000 small dispatches (`docs/PLAN.md`, the next wall).
 
+What a barrier hazard check could reach (`draw.rs` `ORDER_NEXT`, a line every five seconds): of 884 barrier groups a
+frame that order writes, about 350 come right before a dispatch, and about 310 of those stand between two dispatches
+whose programs reach memory only through their bindings (not title memory by address, not views picked from the
+heap). The rest come before another group or the end of a list, where they hold nothing up. So at most ~310 drains a
+frame are candidates, and only those where the second dispatch does not read what the first wrote: the title places
+these groups on purpose, so most will be real dependencies.
+
 ## 2026-11-30: static-sampler pipelines kept in the library; the rest of the engine's quality patches (on)
 
 `apps/victory/src/play.rs` (`SETTINGS`): `VICTORY_LIBRARY_STATIC_SAMPLERS=1`, `VICTORY_TREE_TESS=0`,

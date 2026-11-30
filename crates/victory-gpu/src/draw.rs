@@ -565,6 +565,27 @@ pub(crate) struct State {
     /// 0 something a shader, copy or fill may have written, 1 only draws whose
     /// shaders store nothing, [`UNCLASSIFIED`] not said (taken as 0).
     pub(crate) wrote: u8,
+    /// sureVI: a barrier group that orders writes was recorded as a barrier
+    /// and nothing since ([`State::order_seen`]).
+    order_pending: bool,
+    /// sureVI: the last command recorded was a dispatch whose program finds
+    /// all it reads and writes through its bindings ([`access_known`]).
+    known_last: bool,
+}
+
+/// sureVI: what came right after a barrier group that orders writes, since
+/// the last frame line: a dispatch, of them those with a dispatch before the
+/// group too where both find all they touch through their bindings (the
+/// barriers a hazard check could look at), and another command.
+pub(crate) static ORDER_NEXT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// sureVI: whether `p`'s programs reach memory only through their bindings:
+/// not title memory by address, not views picked from the heap by an index.
+fn access_known(p: &HostPipeline) -> bool {
+    p.stages.iter().all(|stage| {
+        let t = stage.translated();
+        !t.host.root_srvs.contains(&victory_shader::emit::SLOT_MEMORY) && t.host.root_indexed_views.is_empty()
+    })
 }
 
 /// sureVI: [`State::wrote`] before a call has said what it wrote.
@@ -3783,9 +3804,17 @@ impl State {
                 unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
             }
         }
+        let known = access_known(p);
+        if std::mem::take(&mut self.order_pending) {
+            ORDER_NEXT[0].fetch_add(1, Ordering::Relaxed);
+            if self.known_last && known {
+                ORDER_NEXT[1].fetch_add(1, Ordering::Relaxed);
+            }
+        }
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
         self.buffers_written();
+        self.known_last = known;
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on()
@@ -5083,6 +5112,7 @@ impl State {
     /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
     /// if its shaders can store to buffers).
     fn drew(&mut self, p: Option<&HostPipeline>) {
+        self.other_recorded();
         if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
             self.batch = None;
             self.wrote = 0;
@@ -5093,9 +5123,24 @@ impl State {
 
     /// A buffer was copied to: what was clamped of it ahead is clamped anew.
     pub(crate) fn copied(&mut self) {
+        self.other_recorded();
         self.wrote = 0;
         self.window = None;
         self.batch = None;
+    }
+
+    /// sureVI: a barrier group was recorded as a barrier (`orders`: one that
+    /// orders writes), for [`ORDER_NEXT`].
+    pub(crate) fn order_seen(&mut self, orders: bool) {
+        self.order_pending = orders;
+    }
+
+    /// sureVI: a command other than a dispatch was recorded.
+    fn other_recorded(&mut self) {
+        if std::mem::take(&mut self.order_pending) {
+            ORDER_NEXT[2].fetch_add(1, Ordering::Relaxed);
+        }
+        self.known_last = false;
     }
 
     /// The title waits for earlier work (a barrier or a pipeline sync).
