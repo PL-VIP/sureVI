@@ -3,6 +3,18 @@
 The base is the VIctory-NVIDIA tree as of 2026-11-28. Every change sureVI makes to the engine's code is listed
 here, newest first, with the reason and how it was measured. Comments in the code mark them with `sureVI:`.
 
+## 2026-11-30: ray-tracing-only work can be left out (off); Hydra's Max-FPS cuts measured
+
+`crates/victory-gpu/src/pipeline/make.rs` (`bvh_only_skin`, `bvh_only_trace`; `VICTORY_SKIP_RT_SKIN=1`,
+`VICTORY_SKIP_RT_TRACE=1`), after ToLIManl/VIctory-Hydra c3068b6 ("Stage 14 Max-FPS preset", 15.5 -> 21.5 fps on an
+RTX 3060 12 GB with a Ryzen 5 5600X, gameplay). Without the structure builder the title's compute skinning for the
+structures and its ray tracing for screen probes and the irradiance cache find nothing.
+
+Measured on the driven route (cutscenes, then the boat standing): with these two and Hydra's two further left-out
+shaders 13.83 fps; with all of its Max-FPS cuts (also LOD 0.25, small-object cull 3.5, shadows 1,024, vehicle LOD bias
+1.5) 13.83; against 13.72 without. The route cannot show such cuts: in cutscenes the title sets its own detail, and the
+timeline showed the card waiting for the title's threads there. Left off until measured in free play.
+
 ## 2026-11-30: windows of title memory on a finer grid (RAM)
 
 `apps/victory/src/play.rs` (`VICTORY_WINDOW_KB=256`, `VICTORY_WINDOW_TAILS=1`).

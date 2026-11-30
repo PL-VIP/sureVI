@@ -57,6 +57,34 @@ fn named(shaders: &[Arc<Shader>], name: &[u8]) -> bool {
         .any(|s| s.stage == "compute" && s.container.windows(name.len()).any(|w| w == name))
 }
 
+/// sureVI: the title's compute skinning that only builds the ray-tracing
+/// structures' vertices (VIctory-Hydra's `bvh_only_skin`).
+fn bvh_only_skin(shaders: &[Arc<Shader>]) -> bool {
+    named(shaders, b"CSComputeSkinning")
+}
+
+/// sureVI: compute programs that trace rays through the ray-tracing
+/// structures or shade only what such rays hit (VIctory-Hydra's
+/// `bvh_only_trace`): without the structures they find nothing.
+fn bvh_only_trace(shaders: &[Arc<Shader>]) -> bool {
+    shaders.iter().any(|s| {
+        if s.stage != "compute" {
+            return false;
+        }
+        let has = |name: &[u8]| s.container.windows(name.len()).any(|w| w == name);
+        (has(b"CS_ScreenProbes_TraceRays") && has(b"_BVH"))
+            || (has(b"CS_RaytraceVBuffer") && !has(b"Voxels") && !has(b"Fallback"))
+            || has(b"CS_ScreenProbes_EvaluateRayRequests_RayBinning")
+            || has(b"CS_ScreenProbes_GenerateRayBins")
+            || has(b"CS_ScreenProbes_GenerateShaderBins")
+            || has(b"CS_IrradianceCache_Shade_")
+            || has(b"CS_IrradianceCache_ShadeSecondary_")
+            || has(b"CS_IrradianceCache_ShadeVerify_")
+            || has(b"CS_IrradianceCache_GenerateShaderBins")
+            || has(b"CS_IrradianceCache_ShadowTrace")
+    })
+}
+
 /// Shader hashes whose pipelines are left out in every build
 /// (`VICTORY_LEAVE_OUT=<16 hex digits>[,..]`; `VICTORY_SKIP_PIPELINES` does
 /// the same in diagnostics builds only). The decal heap's
@@ -126,6 +154,23 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
         *SKIP_ACTIVATE_RAYS.get_or_init(|| std::env::var_os("VICTORY_ACTIVATE_RAYS").is_some_and(|v| v == "0"));
     if skip_activate && named(shaders, b"CS_ScreenProbes_ActivateRays") {
         return Some("ray activation shader without BVH, left out");
+    }
+    // sureVI: work that only feeds or reads the ray-tracing structures,
+    // which are not built here (as ToLIManl/VIctory-Hydra c3068b6's Max-FPS
+    // preset: 15.5 -> 21.5 fps on an RTX 3060 with its other cuts).
+    static SKIP_RT: OnceLock<(bool, bool)> = OnceLock::new();
+    let (skip_skin, skip_trace) = *SKIP_RT.get_or_init(|| {
+        if std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1") {
+            return (false, false);
+        }
+        let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+        (on("VICTORY_SKIP_RT_SKIN"), on("VICTORY_SKIP_RT_TRACE"))
+    });
+    if skip_skin && bvh_only_skin(shaders) {
+        return Some("skinning for the ray-tracing structures only, left out (VICTORY_SKIP_RT_SKIN=1)");
+    }
+    if skip_trace && bvh_only_trace(shaders) {
+        return Some("rays traced through the ray-tracing structures only, left out (VICTORY_SKIP_RT_TRACE=1)");
     }
     None
 }
