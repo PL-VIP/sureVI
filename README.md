@@ -18,6 +18,10 @@ console's RDNA2 GPU programs into DXIL for the PC's Direct3D 12 driver.
 
 ## Status
 
+**Suspended on 2026-12-01.** Steady 20 fps on the reference laptop is out of reach, so work has stopped. The
+measurements behind that call are in [docs/SUSPENDED.md](docs/SUSPENDED.md). The text below shows the state when work
+stopped.
+
 **Pre-alpha. It plays, at 8 to 16 fps on the reference laptop. The goal is 20 fps next, then 30.**
 
 On the reference laptop (below), Series S profile, DLSS Performance (the scene is rendered at 540p and upscaled to
